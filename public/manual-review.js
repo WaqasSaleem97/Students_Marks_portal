@@ -1,5 +1,30 @@
 export const FINAL_REVIEW_DECISIONS = new Set(["valid", "invalid"]);
 
+export function reviewNoteIdentity(note) {
+  return String(note || "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export function matchingReviewNotes(history, items, query, reviewerUid, limit = 8) {
+  const search = reviewNoteIdentity(query);
+  if (!search) return [];
+  const known = new Map();
+  for (const entry of history) {
+    const key = reviewNoteIdentity(entry.note);
+    if (key) known.set(key, entry.deleted ? null : entry.note);
+  }
+  for (const item of items) {
+    if (item.reviewer_uid && item.reviewer_uid !== reviewerUid) continue;
+    const note = String(item.reviewer_note || "").trim();
+    const key = reviewNoteIdentity(note);
+    if (key && !known.has(key)) known.set(key, note);
+  }
+  const words = search.split(" ");
+  return [...known.entries()]
+    .filter(([key, note]) => note && words.every((word) => key.includes(word)))
+    .sort(([left], [right]) => Number(right.startsWith(search)) - Number(left.startsWith(search)))
+    .slice(0, limit).map(([, note]) => note);
+}
+
 export function groupReviewItems(items = []) {
   const groups = new Map();
   for (const item of items) {

@@ -59,3 +59,22 @@ test("only an administrator can delete a grading run and all of its stored revie
   await assertSucceeds(deleteDoc(doc(admin, "grading_runs", "1001", "results", "test-student__course")));
   await assertSucceeds(deleteDoc(doc(admin, "grading_runs", "1001")));
 });
+
+test("review note suggestions belong to the administrator and cannot be read or changed by students", async () => {
+  const id = "a".repeat(64);
+  const ref = (db, uid = "review-admin") => doc(db, "admins", uid, "review_note_suggestions", id);
+  const note = { note: "The build number is odd.", deleted: false, updated_at: serverTimestamp() };
+  await assertSucceeds(setDoc(ref(adminDb()), note));
+  await assertSucceeds(getDoc(ref(adminDb())));
+  await assertSucceeds(getDocs(collection(adminDb(), "admins", "review-admin", "review_note_suggestions")));
+  await assertFails(getDoc(ref(studentDb())));
+  await assertFails(getDocs(collection(studentDb(), "admins", "review-admin", "review_note_suggestions")));
+  await assertFails(setDoc(ref(studentDb()), note));
+  await assertFails(setDoc(ref(studentDb(), "test-student"), note));
+  await assertFails(setDoc(ref(adminDb(), "other-admin"), note));
+  await assertFails(setDoc(ref(adminDb()), { ...note, note: "" }));
+  await assertFails(setDoc(ref(adminDb()), { ...note, note: "x".repeat(1001) }));
+  await assertFails(setDoc(ref(adminDb()), { ...note, student_id: "student" }));
+  await assertSucceeds(setDoc(ref(adminDb()), { ...note, deleted: true }));
+  await assertFails(deleteDoc(ref(adminDb())));
+});

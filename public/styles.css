@@ -231,6 +231,15 @@ legend { padding: 0 7px; font-weight: 800; }
 .review-ocr pre { max-height: 260px; overflow: auto; padding: 12px; border-radius: 9px; background: #172033; color: #eef4ff; white-space: pre-wrap; }
 .review-note { margin-top: 12px; }
 .review-note textarea { width: 100%; margin-top: 7px; padding: 11px 12px; resize: vertical; border: 1px solid #cfd6e1; border-radius: 9px; font: inherit; }
+.review-note-editor { min-width: 0; }
+.review-note-suggestions { display: grid; gap: 4px; max-height: 240px; overflow-y: auto; padding: 6px; border: 1px solid #cfd6e1; border-radius: 9px; background: #fff; box-shadow: 0 5px 14px rgba(23,32,51,.08); }
+.review-note-suggestions[hidden] { display: none; }
+.review-note-suggestion { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: start; }
+.review-note-suggestion .review-note-choice { width: 100%; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; background: #f4f6fa; color: #172033; font-weight: 500; }
+.review-note-suggestion .review-note-choice:hover, .review-note-suggestion .review-note-choice:focus-visible { background: #e7edff; }
+.review-note-suggestion .review-note-delete { width: auto; background: #fff0ef; color: #b42318; }
+.review-note-help { font-size: 12px; margin: 5px 0; }
+.review-note-help:empty, #review-suggestion-message:empty { display: none; }
 .review-decisions { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-top: 12px; }
 .review-valid { background: #087a55; }
 .review-valid:hover, .review-valid.selected { background: #035a3e; box-shadow: 0 0 0 3px rgba(8,122,85,.2); }

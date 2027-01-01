@@ -70,6 +70,21 @@ service cloud.firestore {
     match /admins/{adminId} {
       allow read: if signedIn() && request.auth.uid == adminId;
       allow write: if false;
+
+      match /review_note_suggestions/{noteId} {
+        allow read: if isAdmin() && request.auth.uid == adminId;
+        // Keep a private deletion marker so notes on historical reviews do not
+        // reappear in suggestions after being removed by the administrator.
+        allow create, update: if isAdmin() && request.auth.uid == adminId
+                              && noteId.matches('[a-f0-9]{64}')
+                              && request.resource.data.keys().hasOnly(['note', 'deleted', 'updated_at'])
+                              && request.resource.data.note is string
+                              && request.resource.data.note.size() > 0
+                              && request.resource.data.note.size() <= 1000
+                              && request.resource.data.deleted is bool
+                              && request.resource.data.updated_at == request.time;
+        allow delete: if false;
+      }
     }
 
     match /blocked_users/{blockedId} {

@@ -4,7 +4,7 @@ import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, qu
 import { firebaseConfig } from "./firebase-config.js";
 import { beginMobileGithubSignIn, fetchGithubProfileById, githubAccountId, githubProfileFromFirebaseUser, GITHUB_PROFILE_CACHE_KEY, mergeGithubProfiles, resolveGithubProfile, shouldUseMobileGithubSignIn } from "./auth-flow.js";
 import { defaultRegistrationRange, normalizeRegistration, validateRegistrationRange, effectiveRegistrationRanges, formatRegistration, describeRegistrationRange, isRegistrationAllowed } from "./registration-ranges.js";
-import { decisionPoints, groupReviewItems, projectedScore, reviewProgress, selectedReferenceCandidates } from "./manual-review.js";
+import { decisionPoints, groupReviewItems, projectedScore, reviewProgress, selectedReferenceCandidates, reviewNoteIdentity, matchingReviewNotes } from "./manual-review.js";
 
 const firebaseApp = initializeApp(firebaseConfig);
 const auth = getAuth(firebaseApp);
@@ -46,6 +46,7 @@ let unsubscribeGradingRuns = null;
 let unsubscribeReviewItems = null;
 let unsubscribeReviewResults = null;
 let unsubscribeReviewCriteria = null;
+let unsubscribeReviewNoteHistory = null;
 let syncingRegistrationClaims = false;
 let registrationClaimSyncQueued = false;
 let registrationClaimSyncError = "";
@@ -65,6 +66,8 @@ let reviewReferenceIndex = 0;
 let savingReviewDecision = false;
 let confirmingReview = false;
 const reviewNoteDrafts = new Map();
+let reviewNoteHistory = [];
+let reviewNoteSuggestionKey = "";
 let savingReferenceSelection = false;
 let deletingReviewRunId = "";
 const imageViewerState = { zoom: 1, baseWidth: 0, baseHeight: 0, dragging: false, startX: 0, startY: 0, scrollLeft: 0, scrollTop: 0, trigger: null };
@@ -465,6 +468,7 @@ function startAdminListeners() {
   unsubscribeUsers = onSnapshot(collection(db, "users"), (snapshot) => { users = snapshot.docs.map((item) => ({ id: item.id, ...item.data() })); renderEnrollmentList(); void reconcileRegistrationClaims(); void repairMissingGithubProfiles(); });
   unsubscribeEnrollments = onSnapshot(collection(db, "enrollments"), (snapshot) => { enrollments = snapshot.docs.map((item) => ({ id: item.id, ...item.data() })); enrollmentMarksFromCache = Boolean(snapshot.metadata?.fromCache); updateReportSyncStatus(); renderEnrollmentList(); renderMarksVisibility(); refreshReportCategories(); if (!el("report-table").hidden) generateReport(); }, (error) => setReportSyncStatus(`Enrollment marks could not be synchronized. ${friendlyError(error)}`, true));
   startGradingRunsListener();
+  startReviewNoteHistoryListener();
 }
 
 function timestampMillis(value) {
@@ -500,6 +504,7 @@ function selectReviewRun(runId) {
   if (unsubscribeReviewCriteria) unsubscribeReviewCriteria();
   unsubscribeReviewItems = unsubscribeReviewResults = unsubscribeReviewCriteria = null;
   selectedReviewRunId = runId; reviewItems = []; reviewResults = new Map(); reviewCriteria = new Map(); reviewQuestionIndex = 0; reviewStudentIndex = 0; reviewReferenceIndex = 0;
+  closeReviewNoteSuggestions();
   if (!runId) { renderReviewPanel(); return; }
   unsubscribeReviewItems = onSnapshot(collection(db, "grading_runs", runId, "items"), (snapshot) => {
     reviewItems = snapshot.docs.map((item) => ({ id: item.id, ...item.data() })); renderReviewPanel();
@@ -600,6 +605,7 @@ function renderReviewPanel() {
   deleteRun.title = activeRun ? "Wait for the active grading workflow to finish before deleting this run." : "Permanently remove this grading run from the review portal.";
 
   if (!run) {
+    closeReviewNoteSuggestions();
     el("review-run-summary").textContent = "Select a grading run. Only possible false positives and false negatives appear here.";
     el("review-empty").hidden = false; el("review-workspace").hidden = true; return;
   }
@@ -694,6 +700,7 @@ function renderReviewPanel() {
   const complete = progress.pending === 0 && run.status !== "staging";
   el("review-finalize").hidden = !complete;
   updateReviewNoteControls(run, item);
+  renderReviewNoteSuggestions();
   el("review-run-id").textContent = run.run_id || run.id;
   el("review-open-finalize").href = run.finalization_workflow_url || "https://github.com/WaqasSaleem97/CC-Autograder/actions/workflows/finalize-review.yml";
   if (run.status === "finalized") el("review-finalize").querySelector("p").textContent = "The reviewed marks were finalized. Requested portal publishing and email delivery have completed.";
@@ -705,12 +712,89 @@ function currentReviewItem() {
 
 function reviewNoteKey(item, runId = selectedReviewRunId) { return JSON.stringify([runId, item.id]); }
 
+async function reviewNoteId(note) {
+  const bytes = new TextEncoder().encode(reviewNoteIdentity(note));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function startReviewNoteHistoryListener() {
+  if (unsubscribeReviewNoteHistory) unsubscribeReviewNoteHistory();
+  if (!currentUser) return;
+  const uid = currentUser.uid;
+  unsubscribeReviewNoteHistory = onSnapshot(collection(db, "admins", uid, "review_note_suggestions"), (snapshot) => {
+    if (currentUser?.uid !== uid) return;
+    reviewNoteHistory = snapshot.docs.map((item) => ({ id: item.id, ...item.data() })).sort((left, right) => timestampMillis(right.updated_at) - timestampMillis(left.updated_at));
+    renderReviewNoteSuggestions();
+  }, (error) => { if (currentUser?.uid === uid) el("review-suggestion-message").textContent = `Previous notes could not be loaded. ${friendlyError(error)}`; });
+}
+
+function updateReviewNoteHistory(id, note, deleted) {
+  reviewNoteHistory = [{ id, note, deleted }, ...reviewNoteHistory.filter((entry) => entry.id !== id)];
+}
+
+function closeReviewNoteSuggestions() {
+  reviewNoteSuggestionKey = "";
+  const list = el("review-note-suggestions");
+  list.hidden = true;
+  list.replaceChildren();
+}
+
+function openReviewNoteSuggestions() {
+  const item = currentReviewItem();
+  if (!item || el("review-note").disabled) return;
+  reviewNoteSuggestionKey = reviewNoteKey(item);
+  renderReviewNoteSuggestions();
+}
+
+function renderReviewNoteSuggestions() {
+  const list = el("review-note-suggestions");
+  const item = currentReviewItem();
+  if (!item || reviewNoteSuggestionKey !== reviewNoteKey(item) || el("review-note").disabled) {
+    closeReviewNoteSuggestions();
+    return;
+  }
+  const notes = matchingReviewNotes(reviewNoteHistory, reviewItems, el("review-note").value, currentUser?.uid);
+  list.replaceChildren();
+  list.hidden = !notes.length;
+  for (const note of notes) {
+    const row = document.createElement("div"); row.className = "review-note-suggestion";
+    const choice = document.createElement("button"); choice.type = "button"; choice.className = "small review-note-choice"; choice.textContent = note;
+    choice.addEventListener("click", () => {
+      el("review-note").value = note; editReviewNote(); el("review-note").focus(); closeReviewNoteSuggestions();
+    });
+    const remove = document.createElement("button"); remove.type = "button"; remove.className = "small review-note-delete"; remove.textContent = "Delete";
+    remove.setAttribute("aria-label", `Delete suggested note: ${note}`);
+    remove.addEventListener("click", () => { void deleteReviewNoteSuggestion(note, remove); });
+    row.append(choice, remove); list.append(row);
+  }
+}
+
+async function deleteReviewNoteSuggestion(note, button) {
+  if (!currentUser || button.disabled) return;
+  const uid = currentUser.uid;
+  button.disabled = true;
+  try {
+    const id = await reviewNoteId(note);
+    await setDoc(doc(db, "admins", uid, "review_note_suggestions", id), { note, deleted: true, updated_at: serverTimestamp() });
+    if (currentUser?.uid !== uid) return;
+    updateReviewNoteHistory(id, note, true);
+    el("review-suggestion-message").className = "message success";
+    el("review-suggestion-message").textContent = "Suggestion removed. Existing student reviews are unchanged.";
+    renderReviewNoteSuggestions();
+  } catch (error) {
+    if (currentUser?.uid !== uid) return;
+    button.disabled = false;
+    el("review-suggestion-message").className = "message";
+    el("review-suggestion-message").textContent = friendlyError(error);
+  }
+}
+
 function updateReviewNoteControls(run, item) {
   if (!run) return;
   const dirty = Boolean(item && reviewNoteDrafts.has(reviewNoteKey(item)));
   const locked = ["staging", "finalizing", "finalized"].includes(run.status);
   const busy = savingReviewDecision || confirmingReview;
-  el("review-save-note").disabled = !dirty || locked || busy;
   el("review-note-status").textContent = dirty ? "Unsaved note" : "";
   const confirmed = Boolean(run.review_completed_at) || locked;
   el("review-confirm").hidden = locked || (confirmed && !dirty);
@@ -726,6 +810,8 @@ function editReviewNote() {
   if (note === (item.reviewer_note || "")) reviewNoteDrafts.delete(key);
   else reviewNoteDrafts.set(key, note);
   updateReviewNoteControls(run, item);
+  el("review-suggestion-message").textContent = "";
+  openReviewNoteSuggestions();
 }
 
 function currentReviewCriterion() {
@@ -822,9 +908,11 @@ async function saveReviewDecision(decision) {
   // Capture the draft before rendering or waiting for a Firestore snapshot.
   const note = draft?.trim();
   if (decision === undefined && draft === undefined) return true;
+  const uid = currentUser.uid;
   savingReviewDecision = true; el("review-message").textContent = decision === undefined ? "Saving reviewer note…" : "Saving decision…"; renderReviewPanel();
   try {
     const itemRef = doc(db, "grading_runs", runId, "items", item.id); const runRef = doc(db, "grading_runs", runId);
+    const suggestionId = note ? await reviewNoteId(note) : null;
     const saved = await runTransaction(db, async (transaction) => {
       const [itemSnapshot, runSnapshot] = await Promise.all([transaction.get(itemRef), transaction.get(runRef)]);
       if (!itemSnapshot.exists() || !runSnapshot.exists()) throw new Error("This review item or grading run no longer exists.");
@@ -836,8 +924,10 @@ async function saveReviewDecision(decision) {
       const pending = Math.max(0, Number(savedRun.pending_count || 0) + (wasResolved ? 1 : 0) - (isResolved ? 1 : 0));
       transaction.update(itemRef, { decision: nextDecision, reviewer_note: nextNote, reviewer_uid: currentUser.uid, reviewed_at: serverTimestamp() });
       transaction.update(runRef, { status: pending === 0 ? "ready" : "reviewing", pending_count: pending, reviewed_count: Math.max(0, Number(savedRun.item_count || 0) - pending), reviewer_uid: currentUser.uid, review_completed_at: null, updated_at: serverTimestamp() });
+      if (suggestionId) transaction.set(doc(db, "admins", uid, "review_note_suggestions", suggestionId), { note, deleted: false, updated_at: serverTimestamp() });
       return { decision: nextDecision, reviewer_note: nextNote };
     });
+    if (suggestionId && currentUser?.uid === uid) updateReviewNoteHistory(suggestionId, note, false);
     if (reviewNoteDrafts.get(key) === draft) reviewNoteDrafts.delete(key);
     if (selectedReviewRunId === runId) {
       const latestItem = reviewItems.find((candidate) => candidate.id === item.id);
@@ -1253,7 +1343,7 @@ async function uploadMarksCsv() {
   finally { el("upload-marks").disabled = !el("marks-csv").files.length; }
 }
 
-function stopListeners() { [unsubscribeCourses, unsubscribeUsers, unsubscribeEnrollments, unsubscribePrivateMarks, unsubscribeProfile, unsubscribeMyEnrollments, unsubscribeRegistrationRanges, unsubscribeGradingRuns, unsubscribeReviewItems, unsubscribeReviewResults, unsubscribeReviewCriteria].forEach((unsubscribe) => { if (unsubscribe) unsubscribe(); }); unsubscribeCourses = unsubscribeUsers = unsubscribeEnrollments = unsubscribePrivateMarks = unsubscribeProfile = unsubscribeMyEnrollments = unsubscribeRegistrationRanges = unsubscribeGradingRuns = unsubscribeReviewItems = unsubscribeReviewResults = unsubscribeReviewCriteria = null; privateMarksByEnrollment = new Map(); privateMarksReady = false; privateMarksFromCache = true; enrollmentMarksFromCache = true; registrationRanges = []; registrationRangesReady = false; gradingRuns = []; selectedReviewRunId = ""; reviewItems = []; reviewResults = new Map(); reviewCriteria = new Map(); reviewReferenceIndex = 0; reviewNoteDrafts.clear(); resetRegistrationRangeForm(); updateRegistrationRangeHelp(); }
+function stopListeners() { [unsubscribeCourses, unsubscribeUsers, unsubscribeEnrollments, unsubscribePrivateMarks, unsubscribeProfile, unsubscribeMyEnrollments, unsubscribeRegistrationRanges, unsubscribeGradingRuns, unsubscribeReviewItems, unsubscribeReviewResults, unsubscribeReviewCriteria, unsubscribeReviewNoteHistory].forEach((unsubscribe) => { if (unsubscribe) unsubscribe(); }); unsubscribeCourses = unsubscribeUsers = unsubscribeEnrollments = unsubscribePrivateMarks = unsubscribeProfile = unsubscribeMyEnrollments = unsubscribeRegistrationRanges = unsubscribeGradingRuns = unsubscribeReviewItems = unsubscribeReviewResults = unsubscribeReviewCriteria = unsubscribeReviewNoteHistory = null; privateMarksByEnrollment = new Map(); privateMarksReady = false; privateMarksFromCache = true; enrollmentMarksFromCache = true; registrationRanges = []; registrationRangesReady = false; gradingRuns = []; selectedReviewRunId = ""; reviewItems = []; reviewResults = new Map(); reviewCriteria = new Map(); reviewReferenceIndex = 0; reviewNoteDrafts.clear(); reviewNoteHistory = []; closeReviewNoteSuggestions(); resetRegistrationRangeForm(); updateRegistrationRangeHelp(); }
 
 async function captureGithubProfile(result) {
   if (!result) return;
@@ -1283,7 +1373,20 @@ el("add-category").addEventListener("click", () => addCategory()); document.quer
 el("refresh-users").addEventListener("click", () => { renderEnrollmentList(); void reconcileRegistrationClaims(); void repairMissingGithubProfiles(users, true); }); el("generate-report").addEventListener("click", () => { void refreshReportFromServer(); }); el("download-report").addEventListener("click", downloadReport); el("download-template").addEventListener("click", downloadTemplate); el("marks-csv").addEventListener("change", () => { el("upload-marks").disabled = !el("marks-csv").files.length; }); el("upload-marks").addEventListener("click", uploadMarksCsv); document.querySelectorAll(".signout-button").forEach((button) => button.addEventListener("click", () => signOut(auth)));
 el("review-run-select").addEventListener("change", () => { void changeReviewRun(); });
 el("review-note").addEventListener("input", editReviewNote);
-el("review-save-note").addEventListener("click", () => { void saveReviewDecision(); });
+el("review-note").addEventListener("focus", openReviewNoteSuggestions);
+el("review-note-editor").addEventListener("focusout", (event) => {
+  if (event.relatedTarget && !el("review-note-editor").contains(event.relatedTarget)) closeReviewNoteSuggestions();
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!el("review-note-editor").contains(event.target)) closeReviewNoteSuggestions();
+});
+el("review-note-editor").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") { closeReviewNoteSuggestions(); event.stopPropagation(); }
+  if (event.key === "ArrowDown" && event.target === el("review-note") && !el("review-note-suggestions").hidden) {
+    const choice = el("review-note-suggestions").querySelector(".review-note-choice");
+    if (choice && !event.shiftKey && el("review-note").selectionStart === el("review-note").value.length) { event.preventDefault(); choice.focus(); }
+  }
+});
 el("review-prev-question").addEventListener("click", () => moveReviewQuestion(-1)); el("review-next-question").addEventListener("click", () => moveReviewQuestion(1));
 el("review-prev-student").addEventListener("click", () => moveReviewStudent(-1)); el("review-next-student").addEventListener("click", () => moveReviewStudent(1));
 el("review-reference-prev").addEventListener("click", () => moveReviewReference(-1)); el("review-reference-next").addEventListener("click", () => moveReviewReference(1));
