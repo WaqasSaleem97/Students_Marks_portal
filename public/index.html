@@ -95,20 +95,27 @@
     </section>
 
     <section id="admin-panel-students" class="admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-students" tabindex="0" hidden>
-      <div class="admin-grid">
+      <div class="admin-grid students-workspace">
         <aside class="users-card">
-          <div class="section-heading"><h2>Enrollments</h2><button id="refresh-users" class="small secondary">Refresh</button></div>
-          <label>Course filter<select id="admin-course-filter"><option value="all">All courses</option></select></label>
-          <div class="user-tabs"><button class="user-tab active" data-user-view="users">Users <span id="approved-users-count">0</span></button><button class="user-tab" data-user-view="pending">Pending Users <span id="pending-users-count">0</span></button></div>
-          <input id="user-search" type="search" placeholder="Search name or registration"><p id="registration-integrity-message" class="registration-integrity-message" role="status"></p><div id="users-list" class="users-list"></div>
+          <div class="section-heading"><div><p class="eyebrow">Student directory</p><h2>Enrollments</h2></div><button id="refresh-users" class="small secondary" type="button">Refresh</button></div>
+          <div class="user-tabs" role="group" aria-label="Enrollment status filter"><button class="user-tab active" data-user-view="users" type="button" aria-pressed="true">Approved <span id="approved-users-count">0</span></button><button class="user-tab" data-user-view="pending" type="button" aria-pressed="false">Pending <span id="pending-users-count">0</span></button></div>
+          <label for="user-search">Find a student</label><input id="user-search" type="search" placeholder="Name, registration, GitHub, email" autocomplete="off">
+          <div class="student-filters"><label>Course<select id="admin-course-filter"><option value="all">All courses</option></select></label><label>Section<select id="admin-section-filter"><option value="all">All sections</option></select></label><label class="student-sort">Sort by<select id="admin-student-sort"><option value="registration">Registration number</option><option value="name">Student name (A–Z)</option><option value="course">Course and section</option></select></label></div>
+          <div class="student-list-toolbar"><span id="enrollment-list-count" role="status">0 enrollments</span><button id="clear-student-filters" class="small secondary" type="button">Reset filters</button></div>
+          <p id="student-directory-message" class="message directory-message" role="status"></p>
+          <p id="registration-integrity-message" class="registration-integrity-message" role="status"></p><div id="users-list" class="users-list" aria-label="Student enrollments"></div>
         </aside>
         <section class="editor-card">
-          <div id="no-user-selected" class="empty-state"><h2>Select an enrollment</h2><p>Choose a student enrollment to approve or edit course marks.</p></div>
-          <form id="student-editor" hidden>
-            <div class="editor-title"><div><h2 id="editor-name">Student</h2><p id="editor-identity">—</p></div><span id="editor-status" class="badge">Pending</span></div>
-            <div class="form-grid"><label>Course<input id="editor-course" readonly></label><label>Section<select id="editor-section"></select></label><label>Enrollment status<select id="editor-approved"><option value="false">Pending</option><option value="true">Approved</option></select></label></div>
-            <div class="assessments-heading"><div><h3>Assessment categories</h3><p>Create any category and add entries.</p></div><button id="add-category" class="small" type="button">+ Add category</button></div><div id="category-editor"></div>
-            <button id="save-student" type="submit">Save enrollment and marks</button><p id="admin-message" class="message"></p>
+          <div id="no-user-selected" class="empty-state student-empty"><div class="student-empty-icon" aria-hidden="true">✓</div><h2>Select an enrollment</h2><p>Choose a student from the directory to view their complete course marks, change their section or approve their enrollment.</p><button id="open-first-enrollment" class="small secondary" type="button" disabled>Open first matching enrollment</button></div>
+          <form id="student-editor" novalidate hidden>
+            <div class="student-editor-nav"><button id="editor-back-to-list" class="small secondary" type="button">← Directory</button><span id="editor-position"></span><div><button id="editor-prev-student" class="small secondary" type="button" aria-label="Previous matching enrollment">← Previous</button><button id="editor-next-student" class="small secondary" type="button" aria-label="Next matching enrollment">Next →</button></div></div>
+            <div class="editor-title"><div class="editor-person"><span id="editor-avatar" class="student-avatar editor-avatar" aria-hidden="true">S</span><div><p class="eyebrow">Student profile</p><h2 id="editor-name" tabindex="-1">Student</h2><p id="editor-identity">—</p></div></div><span id="editor-status" class="badge">Pending</span></div>
+            <div class="editor-enrollment-details"><h3>Enrollment details</h3><div class="form-grid"><label>Course<input id="editor-course" readonly></label><label>Section<select id="editor-section"></select></label><label>Enrollment status<select id="editor-approved"><option value="false">Pending</option><option value="true">Approved</option></select></label></div></div>
+            <div class="editor-mark-summary" aria-label="Assessment summary"><div><span>Recorded marks</span><strong id="editor-marks-total">—</strong></div><div><span>Recorded percentage</span><strong id="editor-marks-percent">—</strong></div><div><span>Categories</span><strong id="editor-category-count">0</strong></div><div><span>Assessments</span><strong id="editor-assessment-count">0</strong></div></div>
+            <p class="editor-summary-help">Totals include all recorded categories, including administrator-only marks; they are not a weighted course grade.</p>
+            <div class="assessments-heading"><div><h3>Assessment categories</h3><p>Edit marks directly. Changes are saved together.</p></div><div class="editor-category-actions"><button id="collapse-categories" class="small secondary" type="button">Collapse all</button><button id="add-category" class="small" type="button">+ Add category</button></div></div>
+            <div id="category-editor"></div><div id="editor-empty-marks" class="editor-empty-marks" hidden><strong>No assessments recorded</strong><p>Add a category to begin entering marks.</p></div>
+            <div class="editor-save-bar"><div><strong id="editor-save-status" role="status">Up to date</strong><p id="admin-message" class="message" role="status"></p></div><div class="editor-save-actions"><button id="discard-student-changes" class="small secondary" type="button" disabled>Discard changes</button><button id="save-student" type="submit" disabled>Save enrollment and marks</button></div></div>
           </form>
         </section>
       </div>
@@ -231,8 +238,8 @@
     </section>
   </dialog>
 
-  <template id="category-template"><fieldset class="category-block"><div class="category-heading"><input class="category-name" required placeholder="Category name"><div class="category-actions"><button class="small secondary add-mark" type="button">+ Add entry</button><button class="small danger remove-category" type="button">Remove</button></div></div><div class="category-rows"></div></fieldset></template>
-  <template id="mark-row-template"><div class="mark-row"><input class="mark-name" required placeholder="Assessment name"><input class="mark-obtained" type="number" min="0" step="0.01" required placeholder="Obtained"><input class="mark-total" type="number" min="0.01" step="0.01" required placeholder="Total"><button class="remove-row" type="button">×</button></div></template>
+  <template id="category-template"><fieldset class="category-block"><div class="category-heading"><button class="small secondary category-collapse" type="button" aria-expanded="true" aria-label="Collapse category">▾</button><input class="category-name" aria-label="Category name" required placeholder="Category name"><div class="category-actions"><button class="small secondary add-mark" type="button">+ Add entry</button><button class="small danger remove-category" type="button">Remove</button></div></div><div class="category-meta"><span class="category-visibility"></span><strong class="category-total">—</strong></div><div class="category-body"><div class="category-rows"></div></div></fieldset></template>
+  <template id="mark-row-template"><div class="mark-row"><label>Assessment<input class="mark-name" required placeholder="e.g. Lab 1"></label><label>Obtained<input class="mark-obtained" type="number" min="0" step="0.01" required placeholder="0"></label><label>Out of<input class="mark-total" type="number" min="0.01" step="0.01" required placeholder="10"></label><button class="remove-row" type="button" aria-label="Remove assessment" title="Remove assessment">×</button></div></template>
   <script type="module" src="bootstrap.js"></script>
 </body>
 </html>

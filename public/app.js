@@ -25,6 +25,9 @@ let privateMarksByEnrollment = new Map();
 let myEnrollments = [];
 let selectedEnrollmentId = null;
 let userListMode = "users";
+let editorBaseline = "";
+let savingStudent = false;
+let editorSourceVersion = "";
 let addingAnotherCourse = false;
 let editingCourseId = null;
 let savingCourse = false;
@@ -325,7 +328,8 @@ function startCoursesListener() {
     courses = snapshot.docs.map((item) => ({ id: item.id, ...item.data() })).sort((a, b) => a.name.localeCompare(b.name));
     populateCourseControls(); renderCourseList(); renderMarksVisibility(); refreshReportCategories();
     const selected = enrollments.find((item) => item.id === selectedEnrollmentId);
-    if (selected) populateEditorCourse(selected, el("editor-section").value);
+    if (selected && !savingStudent) { populateEditorCourse(selected, el("editor-section").value); updateStudentEditorState(); }
+    if (!el("admin-view").hidden) renderEnrollmentList();
     if (!el("report-table").hidden) generateReport();
   });
 }
@@ -341,6 +345,7 @@ function populateCourseControls() {
   el("admin-course-filter").innerHTML = '<option value="all">All courses</option>';
   courses.forEach((course) => el("admin-course-filter").add(new Option(`${course.code} — ${course.name}`, course.id)));
   if (courses.some((course) => course.id === adminValue)) el("admin-course-filter").value = adminValue;
+  populateStudentSections();
 
   const reportValue = el("report-course").value;
   el("report-course").replaceChildren();
@@ -464,11 +469,11 @@ function startAdminListeners() {
   privateMarksReady = false; privateMarksFromCache = true; enrollmentMarksFromCache = true; privateMarksByEnrollment = new Map(); renderMarksVisibility();
   unsubscribePrivateMarks = onSnapshot(collection(db, "private_marks"), (snapshot) => {
     privateMarksByEnrollment = new Map(snapshot.docs.map((item) => [item.id, { id: item.id, ...item.data() }])); privateMarksReady = true; privateMarksFromCache = Boolean(snapshot.metadata?.fromCache);
-    updateReportSyncStatus();
+    updateReportSyncStatus(); synchronizeStudentEditor(); renderEnrollmentList();
     renderMarksVisibility(); refreshReportCategories(); if (!el("report-table").hidden) generateReport();
   }, (error) => { privateMarksReady = false; renderMarksVisibility(); el("visibility-message").textContent = friendlyError(error); setReportSyncStatus(`Protected marks could not be synchronized. ${friendlyError(error)}`, true); });
-  unsubscribeUsers = onSnapshot(collection(db, "users"), (snapshot) => { users = snapshot.docs.map((item) => ({ id: item.id, ...item.data() })); renderEnrollmentList(); void reconcileRegistrationClaims(); void repairMissingGithubProfiles(); });
-  unsubscribeEnrollments = onSnapshot(collection(db, "enrollments"), (snapshot) => { enrollments = snapshot.docs.map((item) => ({ id: item.id, ...item.data() })); enrollmentMarksFromCache = Boolean(snapshot.metadata?.fromCache); updateReportSyncStatus(); renderEnrollmentList(); renderMarksVisibility(); refreshReportCategories(); if (!el("report-table").hidden) generateReport(); }, (error) => setReportSyncStatus(`Enrollment marks could not be synchronized. ${friendlyError(error)}`, true));
+  unsubscribeUsers = onSnapshot(collection(db, "users"), (snapshot) => { users = snapshot.docs.map((item) => ({ id: item.id, ...item.data() })); renderEnrollmentList(); const selected = enrollments.find((item) => item.id === selectedEnrollmentId); if (selected) renderSelectedStudentIdentity(selected); void reconcileRegistrationClaims(); void repairMissingGithubProfiles(); });
+  unsubscribeEnrollments = onSnapshot(collection(db, "enrollments"), (snapshot) => { enrollments = snapshot.docs.map((item) => ({ id: item.id, ...item.data() })); enrollmentMarksFromCache = Boolean(snapshot.metadata?.fromCache); updateReportSyncStatus(); synchronizeStudentEditor(); renderEnrollmentList(); renderMarksVisibility(); refreshReportCategories(); if (!el("report-table").hidden) generateReport(); }, (error) => setReportSyncStatus(`Enrollment marks could not be synchronized. ${friendlyError(error)}`, true));
   startGradingRunsListener();
   startReviewNoteHistoryListener();
 }
@@ -1292,9 +1297,44 @@ el("course-form").addEventListener("submit", async (event) => {
 });
 el("course-cancel").addEventListener("click", () => { resetCourseForm(); setCourseMessage(""); });
 
+function populateStudentSections() {
+  const courseId = el("admin-course-filter").value || "all";
+  const select = el("admin-section-filter"); const previous = select.value;
+  const sections = [...new Set([...courses.filter((course) => courseId === "all" || course.id === courseId).flatMap((course) => course.sections || []), ...enrollments.filter((item) => courseId === "all" || item.course_id === courseId).map((item) => item.section)].filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }));
+  select.replaceChildren(new Option("All sections", "all"));
+  sections.forEach((section) => select.add(new Option(`Section ${section}`, section)));
+  select.value = sections.includes(previous) ? previous : "all";
+}
+
+function scopedStudentEnrollments() {
+  const course = el("admin-course-filter").value || "all"; const section = el("admin-section-filter").value || "all";
+  return enrollments.filter((item) => (course === "all" || item.course_id === course) && (section === "all" || item.section === section));
+}
+
 function filteredEnrollments() {
-  const courseFilter = el("admin-course-filter").value; const search = el("user-search").value.toLowerCase();
-  return enrollments.filter((item) => (courseFilter === "all" || item.course_id === courseFilter) && Boolean(item.approved) === (userListMode === "users") && `${displayName(profileById(item.user_id))} ${profileById(item.user_id)?.registration_number || ""} ${item.course_name} ${item.section}`.toLowerCase().includes(search));
+  const words = el("user-search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const order = el("admin-student-sort").value;
+  const compare = (a, b) => String(a || "").localeCompare(String(b || ""), undefined, { numeric: true, sensitivity: "base" });
+  const profiles = new Map(users.map((profile) => [profile.id, profile]));
+  return scopedStudentEnrollments().filter((item) => {
+    const profile = profiles.get(item.user_id) || {};
+    const text = `${displayName(profile)} ${profile.registration_number || ""} ${profile.user_name || ""} ${profile.email || ""} ${item.course_code || ""} ${item.course_name || ""} Section ${item.section || ""}`.toLowerCase();
+    return Boolean(item.approved) === (userListMode === "users") && words.every((word) => text.includes(word));
+  }).sort((a, b) => {
+    const left = profiles.get(a.user_id) || {}; const right = profiles.get(b.user_id) || {};
+    const registration = compare(left.registration_number, right.registration_number);
+    const name = compare(displayName(left), displayName(right));
+    const course = compare(a.course_code, b.course_code) || compare(a.section, b.section);
+    return (order === "name" ? name || registration : order === "course" ? course || registration : registration) || course || compare(a.id, b.id);
+  });
+}
+
+function studentInitials(profile) { return displayName(profile).trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase(); }
+
+function setStudentListMode(mode) {
+  userListMode = mode;
+  document.querySelectorAll(".user-tab").forEach((tab) => { const active = tab.dataset.userView === mode; tab.classList.toggle("active", active); tab.setAttribute("aria-pressed", String(active)); });
+  renderEnrollmentList();
 }
 
 function renderRegistrationIntegrityMessage() {
@@ -1310,25 +1350,49 @@ function renderRegistrationIntegrityMessage() {
 }
 
 function renderEnrollmentList() {
-  const groups = registrationGroups(); const courseFilter = el("admin-course-filter")?.value || "all"; const scoped = enrollments.filter((item) => courseFilter === "all" || item.course_id === courseFilter); el("approved-users-count").textContent = scoped.filter((item) => item.approved).length; el("pending-users-count").textContent = scoped.filter((item) => !item.approved).length;
+  populateStudentSections();
+  const groups = registrationGroups(); const scoped = scopedStudentEnrollments(); el("approved-users-count").textContent = scoped.filter((item) => item.approved).length; el("pending-users-count").textContent = scoped.filter((item) => !item.approved).length;
   renderRegistrationIntegrityMessage();
-  const list = el("users-list"); list.replaceChildren(); const items = filteredEnrollments();
-  items.forEach((enrollment) => { const profile = profileById(enrollment.user_id) || {}; const registration = claimableRegistration(profile.registration_number); const duplicate = (groups.get(registration) || []).length > 1; const row = document.createElement("div"); row.className = `user-item${selectedEnrollmentId === enrollment.id ? " active" : ""}${duplicate ? " duplicate-registration" : ""}`; row.tabIndex = 0; const content = document.createElement("span"); content.className = "user-item-content"; const title = document.createElement("strong"); const username = String(profile.user_name || "").trim(); title.textContent = displayName(profile); content.append(title); const usernameLink = createGithubProfileLink(username, `@${username}`); if (usernameLink) { usernameLink.classList.add("user-item-github"); content.append(usernameLink); } const meta = document.createElement("span"); meta.textContent = `${profile.registration_number || "No registration"} · ${enrollment.course_name} (${enrollment.course_code}) Section ${enrollment.section}`; content.append(meta); if (duplicate) { const warning = document.createElement("span"); warning.className = "duplicate-registration-badge"; warning.textContent = "Duplicate registration"; content.append(warning); } const actions = document.createElement("span"); actions.className = "pending-actions";
-    if (!enrollment.approved) actions.append(actionButton("✓", "Approve enrollment", "approve-user", (event) => approveEnrollment(event, enrollment)));
-    actions.append(actionButton("E", "Delete enrollment", "delete-enrollment", (event) => deleteEnrollment(event, enrollment)));
-    if (enrollment.approved) actions.append(actionButton("🗑", "Delete user and all enrollments", "delete-user", (event) => deleteUserAndEnrollments(event, enrollment.user_id, false)));
-    else actions.append(actionButton("×", "Block user", "block-user", (event) => deleteUserAndEnrollments(event, enrollment.user_id, true)));
-    row.append(content, actions); row.addEventListener("click", () => selectEnrollment(enrollment.id)); list.append(row); });
-  if (!items.length) { const empty = document.createElement("p"); empty.className = "user-list-empty"; empty.textContent = userListMode === "pending" ? "No pending enrollments." : "No approved enrollments."; list.append(empty); }
+  const list = el("users-list"); const scroll = list.scrollTop; const focusedId = document.activeElement?.dataset?.enrollmentId; list.replaceChildren(); const items = filteredEnrollments();
+  el("enrollment-list-count").textContent = `${items.length} of ${scoped.filter((item) => Boolean(item.approved) === (userListMode === "users")).length} enrollments`;
+  el("open-first-enrollment").disabled = !items.length || !privateMarksReady || savingStudent;
+  for (const enrollment of items) {
+    const profile = profileById(enrollment.user_id) || {}; const registration = claimableRegistration(profile.registration_number); const duplicate = (groups.get(registration) || []).length > 1;
+    const row = document.createElement("div"); row.className = `user-item${selectedEnrollmentId === enrollment.id ? " active" : ""}${duplicate ? " duplicate-registration" : ""}`; row.tabIndex = 0; row.dataset.enrollmentId = enrollment.id;
+    if (selectedEnrollmentId === enrollment.id) row.setAttribute("aria-current", "true");
+    const avatar = document.createElement("span"); avatar.className = "student-avatar"; avatar.textContent = studentInitials(profile); avatar.setAttribute("aria-hidden", "true");
+    const content = document.createElement("span"); content.className = "user-item-content";
+    const title = document.createElement("strong"); title.textContent = displayName(profile); content.append(title);
+    const username = String(profile.user_name || "").trim(); const usernameLink = createGithubProfileLink(username, `@${username}`); if (usernameLink) { usernameLink.classList.add("user-item-github"); content.append(usernameLink); }
+    const number = document.createElement("span"); number.className = "student-registration"; number.textContent = profile.registration_number || "No registration"; content.append(number);
+    const meta = document.createElement("span"); meta.className = "student-course-label"; meta.textContent = `${enrollment.course_code || enrollment.course_name} · Section ${enrollment.section || "—"}`; meta.title = enrollment.course_name || ""; content.append(meta);
+    if (duplicate) { const warning = document.createElement("span"); warning.className = "duplicate-registration-badge"; warning.textContent = "Duplicate registration"; content.append(warning); }
+    if (!enrollment.approved) { const approve = actionButton("Approve", "Approve enrollment", "approve-user quick-approve", (event) => approveEnrollment(event, enrollment)); content.append(approve); }
+    const actions = document.createElement("details"); actions.className = "enrollment-actions"; actions.addEventListener("click", (event) => event.stopPropagation());
+    const summary = document.createElement("summary"); summary.textContent = "⋯"; summary.setAttribute("aria-label", `Actions for ${displayName(profile)}`); summary.title = "Enrollment actions"; actions.append(summary);
+    const menu = document.createElement("div"); menu.className = "enrollment-menu";
+    menu.append(actionButton("Delete enrollment only", "Delete enrollment", "delete-enrollment", (event) => deleteEnrollment(event, enrollment)));
+    if (enrollment.approved) menu.append(actionButton("Delete account and all enrollments", "Delete user and all enrollments", "delete-user", (event) => deleteUserAndEnrollments(event, enrollment.user_id, false)));
+    else menu.append(actionButton("Block account and remove enrollments", "Block user", "block-user", (event) => deleteUserAndEnrollments(event, enrollment.user_id, true)));
+    actions.append(menu); row.append(avatar, content, actions);
+    row.addEventListener("click", () => selectEnrollment(enrollment.id, { focus: true }));
+    row.addEventListener("keydown", (event) => { if (event.target === row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); selectEnrollment(enrollment.id, { focus: true }); } });
+    list.append(row);
+    if (focusedId === enrollment.id) row.focus({ preventScroll: true });
+  }
+  list.scrollTop = scroll;
+  if (!items.length) { const empty = document.createElement("p"); empty.className = "user-list-empty"; empty.textContent = el("user-search").value.trim() || el("admin-course-filter").value !== "all" || el("admin-section-filter").value !== "all" ? "No matching enrollments. Try another search or reset the filters." : userListMode === "pending" ? "No pending enrollments." : "No approved enrollments."; list.append(empty); }
+  updateStudentEditorNavigation(items);
 }
 
 function actionButton(text, title, className, handler) { const button = document.createElement("button"); button.type = "button"; button.className = `pending-action ${className}`; button.textContent = text; button.title = title; button.addEventListener("click", (event) => { event.stopPropagation(); handler(event); }); return button; }
-async function approveEnrollment(event, enrollment) { event.currentTarget.disabled = true; try { await updateDoc(doc(db, "enrollments", enrollment.id), { approved: true, approved_at: serverTimestamp(), updated_at: serverTimestamp() }); } catch (error) { alert(friendlyError(error)); event.currentTarget.disabled = false; } }
-async function deleteEnrollment(event, enrollment) { if (!confirm(`Delete only the ${enrollment.course_code} enrollment? The user profile and other courses will remain.`)) return; event.currentTarget.disabled = true; try { const batch = writeBatch(db); batch.delete(doc(db, "private_marks", enrollment.id)); batch.delete(doc(db, "enrollments", enrollment.id)); await batch.commit(); if (selectedEnrollmentId === enrollment.id) clearEditor(); } catch (error) { alert(friendlyError(error)); } }
+async function approveEnrollment(event, enrollment) { if (savingStudent || (selectedEnrollmentId === enrollment.id && studentEditorDirty())) { el("student-directory-message").textContent = "Save or discard your current edits before approving this enrollment."; return; } const button = event.currentTarget; button.disabled = true; try { await updateDoc(doc(db, "enrollments", enrollment.id), { approved: true, approved_at: serverTimestamp(), updated_at: serverTimestamp() }); const latest = enrollments.find((item) => item.id === enrollment.id); if (latest) latest.approved = true; synchronizeStudentEditor(); renderEnrollmentList(); } catch (error) { alert(friendlyError(error)); button.disabled = false; } }
+async function deleteEnrollment(event, enrollment) { if (savingStudent || !confirm(`Delete only the ${enrollment.course_code} enrollment and its marks for ${displayName(profileById(enrollment.user_id))}? The user profile and other courses will remain.`)) return; const button = event.currentTarget; button.disabled = true; try { const batch = writeBatch(db); batch.delete(doc(db, "private_marks", enrollment.id)); batch.delete(doc(db, "enrollments", enrollment.id)); await batch.commit(); if (selectedEnrollmentId === enrollment.id) clearEditor(); } catch (error) { alert(friendlyError(error)); button.disabled = false; } }
 
 async function deleteUserAndEnrollments(event, userId, block) {
+  if (savingStudent) return;
   const profile = profileById(userId) || {}; const message = block ? `Delete ${displayName(profile)}, remove every course enrollment and block future access?` : `Delete ${displayName(profile)} and every course enrollment? The person can register again later.`;
-  if (!confirm(message)) return; event.currentTarget.disabled = true;
+  if (!confirm(message)) return; const button = event.currentTarget; button.disabled = true;
   try {
     const related = enrollments.filter((item) => item.user_id === userId); const groups = [];
     for (let start = 0; start < related.length; start += 247) groups.push(related.slice(start, start + 247));
@@ -1350,23 +1414,176 @@ async function deleteUserAndEnrollments(event, userId, block) {
     }
     if (selectedEnrollmentId && !enrollments.some((item) => item.id === selectedEnrollmentId && item.user_id !== userId)) clearEditor();
   }
-  catch (error) { alert(friendlyError(error)); event.currentTarget.disabled = false; }
+  catch (error) { alert(friendlyError(error)); button.disabled = false; }
 }
 
-function clearEditor() { selectedEnrollmentId = null; el("student-editor").hidden = true; el("no-user-selected").hidden = false; }
+function clearEditor() { selectedEnrollmentId = null; editorBaseline = ""; editorSourceVersion = ""; el("student-editor").hidden = true; el("category-editor").replaceChildren(); el("no-user-selected").hidden = false; el("admin-message").textContent = ""; }
 function populateEditorCourse(enrollment, selectedSection = enrollment.section) {
   const course = courseById(enrollment.course_id); const sections = [...new Set([...(course?.sections || []), enrollment.section].filter(Boolean))];
   el("editor-course").value = `${course?.code || enrollment.course_code} — ${course?.name || enrollment.course_name}`;
   el("editor-section").replaceChildren(); sections.forEach((section) => el("editor-section").add(new Option(`Section ${section}`, section)));
   el("editor-section").value = sections.includes(selectedSection) ? selectedSection : enrollment.section;
 }
-function selectEnrollment(id) { if (!privateMarksReady) { alert("Complete marks are still loading. Try again in a moment."); return; } selectedEnrollmentId = id; const enrollment = enrollments.find((item) => item.id === id); if (!enrollment) return; const profile = profileById(enrollment.user_id) || {}; el("no-user-selected").hidden = true; el("student-editor").hidden = false; el("editor-name").textContent = displayName(profile); renderEditorIdentity(profile); populateEditorCourse(enrollment); el("editor-approved").value = String(Boolean(enrollment.approved)); el("editor-status").textContent = enrollment.approved ? "Approved" : "Pending"; el("editor-status").classList.toggle("published", enrollment.approved); el("category-editor").replaceChildren(); markCategories(fullMarksForEnrollment(enrollment)).forEach(addCategory); renderEnrollmentList(); }
+function renderSelectedStudentIdentity(enrollment) {
+  const profile = profileById(enrollment.user_id) || {};
+  el("editor-name").textContent = displayName(profile); el("editor-avatar").textContent = studentInitials(profile); renderEditorIdentity(profile);
+  el("editor-status").textContent = enrollment.approved ? "Approved" : "Pending"; el("editor-status").classList.toggle("published", Boolean(enrollment.approved));
+}
 
-function addMarkRow(container, item = {}) { const row = el("mark-row-template").content.firstElementChild.cloneNode(true); row.querySelector(".mark-name").value = item.name || ""; row.querySelector(".mark-obtained").value = item.obtained ?? ""; row.querySelector(".mark-total").value = item.total ?? ""; row.querySelector(".remove-row").addEventListener("click", () => row.remove()); container.append(row); }
-function addCategory(category = {}) { const block = el("category-template").content.firstElementChild.cloneNode(true); block.querySelector(".category-name").value = category.name || ""; const rows = block.querySelector(".category-rows"); (category.items || []).forEach((item) => addMarkRow(rows, item)); block.querySelector(".add-mark").addEventListener("click", () => addMarkRow(rows)); block.querySelector(".remove-category").addEventListener("click", () => block.remove()); el("category-editor").append(block); }
-function collectCategories() { return [...el("category-editor").querySelectorAll(".category-block")].map((block) => ({ name: block.querySelector(".category-name").value.trim(), items: [...block.querySelectorAll(".mark-row")].map((row) => ({ name: row.querySelector(".mark-name").value.trim(), obtained: Number(row.querySelector(".mark-obtained").value), total: Number(row.querySelector(".mark-total").value) })) })); }
+function editorBlocks() { return [...el("category-editor").querySelectorAll(".category-block")]; }
+function editorRows(block) { return [...block.querySelectorAll(".mark-row")]; }
+function rawEditorCategories() { return editorBlocks().map((block) => ({ name: block.querySelector(".category-name").value, items: editorRows(block).map((row) => ({ name: row.querySelector(".mark-name").value, obtained: row.querySelector(".mark-obtained").value, total: row.querySelector(".mark-total").value })) })); }
+function editorFingerprint() { return JSON.stringify({ section: el("editor-section").value, approved: el("editor-approved").value, categories: rawEditorCategories() }); }
+function enrollmentSourceVersion(enrollment, privateMarks = privateMarksByEnrollment.get(enrollment.id)?.marks ?? null) {
+  return JSON.stringify({ section: enrollment.section, approved: Boolean(enrollment.approved), publicMarks: enrollment.marks ?? null, privateMarks }, (_key, value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value);
+}
+function studentEditorDirty() { return Boolean(selectedEnrollmentId && editorBaseline && editorFingerprint() !== editorBaseline); }
+function canLeaveStudentEditor() { return !savingStudent && (!studentEditorDirty() || confirm("Discard unsaved changes to this student's enrollment and marks?")); }
 
-el("student-editor").addEventListener("submit", async (event) => { event.preventDefault(); const enrollment = enrollments.find((item) => item.id === selectedEnrollmentId); if (!enrollment) return; const categories = collectCategories(); for (const category of categories) { if (!category.name || !category.items.length) { el("admin-message").textContent = "Every category needs a name and at least one entry."; return; } for (const item of category.items) if (item.obtained > item.total) { el("admin-message").textContent = `${item.name}: obtained marks cannot exceed total marks.`; return; } } try { const marks = { categories }; const batch = writeBatch(db); batch.set(doc(db, "private_marks", enrollment.id), privateMarksDocument(enrollment, marks)); batch.update(doc(db, "enrollments", enrollment.id), { section: el("editor-section").value, approved: el("editor-approved").value === "true", marks: studentMarksForCourse(marks, courseById(enrollment.course_id)), updated_at: serverTimestamp() }); await batch.commit(); el("admin-message").className = "message success"; el("admin-message").textContent = "Enrollment and marks saved."; } catch (error) { el("admin-message").className = "message"; el("admin-message").textContent = friendlyError(error); } });
+function updateStudentEditorNavigation(items = filteredEnrollments()) {
+  const index = items.findIndex((item) => item.id === selectedEnrollmentId);
+  el("editor-position").textContent = index >= 0 ? `${index + 1} of ${items.length} matching enrollments` : "Outside current filters";
+  el("editor-prev-student").disabled = savingStudent || index <= 0;
+  el("editor-next-student").disabled = savingStudent || (index < 0 ? !items.length : index >= items.length - 1);
+  el("editor-back-to-list").disabled = savingStudent;
+}
+
+function selectEnrollment(id, { focus = false, reload = false } = {}) {
+  if (savingStudent) return false;
+  if (!privateMarksReady) { el("student-directory-message").textContent = "Complete marks are still loading. Try again in a moment."; return false; }
+  const enrollment = enrollments.find((item) => item.id === id); if (!enrollment) return false;
+  if (!reload && selectedEnrollmentId === id) { if (focus) el("editor-name").focus(); return true; }
+  if (!reload && !canLeaveStudentEditor()) return false;
+  selectedEnrollmentId = id; el("no-user-selected").hidden = true; el("student-editor").hidden = false;
+  renderSelectedStudentIdentity(enrollment); populateEditorCourse(enrollment); el("editor-approved").value = String(Boolean(enrollment.approved));
+  el("category-editor").replaceChildren(); markCategories(fullMarksForEnrollment(enrollment)).forEach(addCategory);
+  editorBaseline = editorFingerprint(); editorSourceVersion = enrollmentSourceVersion(enrollment);
+  el("admin-message").textContent = ""; updateStudentEditorState(); renderEnrollmentList();
+  if (focus) el("editor-name").focus();
+  return true;
+}
+
+function synchronizeStudentEditor() {
+  if (!selectedEnrollmentId || savingStudent || !privateMarksReady) return;
+  const enrollment = enrollments.find((item) => item.id === selectedEnrollmentId);
+  if (!enrollment) { if (!studentEditorDirty()) clearEditor(); else updateStudentEditorState(); return; }
+  if (editorSourceVersion !== enrollmentSourceVersion(enrollment) && !studentEditorDirty()) selectEnrollment(enrollment.id, { reload: true });
+  else updateStudentEditorState();
+}
+
+function moveStudentEditor(direction) { const items = filteredEnrollments(); const current = items.findIndex((item) => item.id === selectedEnrollmentId); const next = items[current + direction]; if (next && selectEnrollment(next.id, { focus: true })) { const list = el("users-list"); const row = [...list.children].find((element) => element.dataset?.enrollmentId === next.id); if (row) { const listRect = list.getBoundingClientRect(); const rowRect = row.getBoundingClientRect(); if (rowRect.top < listRect.top) list.scrollTop += rowRect.top - listRect.top; else if (rowRect.bottom > listRect.bottom) list.scrollTop += rowRect.bottom - listRect.bottom; } } }
+
+function addMarkRow(container, item = {}) {
+  const row = el("mark-row-template").content.firstElementChild.cloneNode(true); row.querySelector(".mark-name").value = item.name || ""; row.querySelector(".mark-obtained").value = item.obtained ?? ""; row.querySelector(".mark-total").value = item.total ?? "";
+  row.querySelector(".remove-row").addEventListener("click", () => { row.remove(); updateStudentEditorState(); }); container.append(row); return row;
+}
+function setCategoryCollapsed(block, collapsed) { block.querySelector(".category-body").hidden = collapsed; const toggle = block.querySelector(".category-collapse"); toggle.textContent = collapsed ? "▸" : "▾"; toggle.setAttribute("aria-expanded", String(!collapsed)); toggle.setAttribute("aria-label", collapsed ? "Expand category" : "Collapse category"); }
+function addCategory(category = {}) {
+  const block = el("category-template").content.firstElementChild.cloneNode(true); block.querySelector(".category-name").value = category.name || ""; const rows = block.querySelector(".category-rows"); (category.items || []).forEach((item) => addMarkRow(rows, item));
+  block.querySelector(".add-mark").addEventListener("click", () => { setCategoryCollapsed(block, false); const row = addMarkRow(rows); updateStudentEditorState(); row.querySelector(".mark-name").focus(); });
+  block.querySelector(".remove-category").addEventListener("click", () => { if (editorRows(block).length && !confirm("Remove this category and all its assessment entries? This change is not applied until you save.")) return; block.remove(); updateStudentEditorState(); });
+  block.querySelector(".category-collapse").addEventListener("click", () => { setCategoryCollapsed(block, !block.querySelector(".category-body").hidden); updateStudentEditorState(); });
+  el("category-editor").append(block); return block;
+}
+
+function updateStudentEditorState() {
+  if (!selectedEnrollmentId) return;
+  const enrollment = enrollments.find((item) => item.id === selectedEnrollmentId);
+  const blocks = editorBlocks(); const categories = rawEditorCategories(); const hidden = hiddenCategoryKeys(courseById(enrollment?.course_id));
+  let obtained = 0, total = 0, assessments = 0;
+  categories.forEach((category, index) => {
+    const valid = category.items.filter((item) => item.obtained !== "" && item.total !== "" && Number.isFinite(Number(item.obtained)) && Number.isFinite(Number(item.total)) && Number(item.obtained) >= 0 && Number(item.total) > 0 && Number(item.obtained) <= Number(item.total));
+    const score = preciseTotal(valid.map((item) => item.obtained)); const maximum = preciseTotal(valid.map((item) => item.total)); obtained += score; total += maximum; assessments += category.items.length;
+    blocks[index].querySelector(".category-total").textContent = valid.length ? `${markNumber(score)} / ${markNumber(maximum)} · ${percent(score, maximum)}` : "No complete marks";
+    const visibility = blocks[index].querySelector(".category-visibility"); const isHidden = hidden.has(categoryKey(category.name)); visibility.textContent = isHidden ? "Administrator only" : "Visible to students when approved"; visibility.classList.toggle("is-hidden", isHidden);
+  });
+  el("editor-marks-total").textContent = total ? `${markNumber(obtained)} / ${markNumber(total)}` : "—"; el("editor-marks-percent").textContent = percent(obtained, total);
+  el("editor-category-count").textContent = String(categories.length); el("editor-assessment-count").textContent = String(assessments);
+  el("editor-empty-marks").hidden = Boolean(blocks.length); el("collapse-categories").disabled = savingStudent || !blocks.length;
+  el("collapse-categories").textContent = blocks.length && blocks.every((block) => block.querySelector(".category-body").hidden) ? "Expand all" : "Collapse all";
+  const dirty = studentEditorDirty(); const stale = !enrollment || editorSourceVersion !== enrollmentSourceVersion(enrollment);
+  const status = el("editor-save-status"); status.className = dirty || stale ? "dirty" : ""; status.textContent = savingStudent ? "Saving…" : stale && dirty ? "Marks changed elsewhere. Discard or reload before saving." : dirty ? "Unsaved changes" : "Up to date";
+  el("save-student").disabled = savingStudent || !dirty || stale || !privateMarksReady; el("discard-student-changes").disabled = savingStudent || !dirty; el("add-category").disabled = savingStudent;
+  el("student-editor").querySelectorAll("input, select, #category-editor button").forEach((control) => { control.disabled = savingStudent; });
+  updateStudentEditorNavigation();
+}
+
+function collectCategories(enrollment) {
+  const original = new Map(markCategories(fullMarksForEnrollment(enrollment)).map((category) => [categoryKey(category.name), category]));
+  return rawEditorCategories().map((category) => {
+    const name = cleanMarkName(category.name); const previous = original.get(categoryKey(name));
+    const previousItems = new Map((previous?.items || []).map((item) => [categoryKey(item.name), item]));
+    return { ...previous, name, items: category.items.map((item) => ({ ...previousItems.get(categoryKey(item.name)), name: cleanMarkName(item.name), obtained: Number(item.obtained), total: Number(item.total) })) };
+  });
+}
+
+function setStudentMessage(message, success = false) { el("admin-message").className = success ? "message success" : "message"; el("admin-message").textContent = message; }
+
+async function saveStudentEditor(event) {
+  event.preventDefault(); const enrollment = enrollments.find((item) => item.id === selectedEnrollmentId);
+  if (!enrollment || savingStudent || !studentEditorDirty() || !privateMarksReady) return;
+  if (editorSourceVersion !== enrollmentSourceVersion(enrollment)) { setStudentMessage("Marks changed elsewhere. Discard changes to load the latest record before editing again."); return; }
+  if (!el("student-editor").checkValidity()) { editorBlocks().forEach((block) => setCategoryCollapsed(block, false)); el("student-editor").reportValidity(); setStudentMessage("Complete the required fields and check the marks before saving."); return; }
+  const raw = rawEditorCategories(); const seen = new Set();
+  for (const category of raw) {
+    const key = categoryKey(category.name); if (!key || !category.items.length) { setStudentMessage("Every category needs a name and at least one entry."); return; }
+    if (seen.has(key)) { setStudentMessage(`Duplicate category: ${category.name}.`); return; } seen.add(key); const names = new Set();
+    for (const item of category.items) {
+      const name = categoryKey(item.name); const obtained = Number(item.obtained); const total = Number(item.total);
+      if (!name || names.has(name)) { setStudentMessage(`Use unique assessment names in ${category.name}.`); return; } names.add(name);
+      if (item.obtained === "" || item.total === "" || !Number.isFinite(obtained) || !Number.isFinite(total) || obtained < 0 || total <= 0 || obtained > total) { setStudentMessage(`${item.name}: enter marks between 0 and the maximum.`); return; }
+    }
+  }
+  const marks = { categories: collectCategories(enrollment) }; const section = el("editor-section").value; const approved = el("editor-approved").value === "true";
+  const baseline = editorSourceVersion;
+  savingStudent = true; setStudentMessage(""); updateStudentEditorState(); renderEnrollmentList();
+  try {
+    const publicMarks = await runTransaction(db, async (transaction) => {
+      const enrollmentRef = doc(db, "enrollments", enrollment.id); const marksRef = doc(db, "private_marks", enrollment.id); const courseRef = doc(db, "courses", enrollment.course_id);
+      const [record, protectedMarks, course] = await Promise.all([transaction.get(enrollmentRef), transaction.get(marksRef), transaction.get(courseRef)]);
+      if (!record.exists() || !course.exists()) throw new Error("This enrollment or course no longer exists. Refresh the directory.");
+      const latest = { id: enrollment.id, ...record.data() };
+      if (enrollmentSourceVersion(latest, protectedMarks.exists() ? protectedMarks.data().marks ?? null : null) !== baseline) throw new Error("Marks changed elsewhere. Refresh the directory and discard your draft to load the latest record before saving again.");
+      const visibleMarks = studentMarksForCourse(marks, course.data());
+      transaction.set(marksRef, privateMarksDocument(latest, marks)); transaction.update(enrollmentRef, { section, approved, marks: visibleMarks, updated_at: serverTimestamp() });
+      return visibleMarks;
+    });
+    const latest = enrollments.find((item) => item.id === enrollment.id); if (latest) Object.assign(latest, { section, approved, marks: publicMarks });
+    privateMarksByEnrollment.set(enrollment.id, privateMarksDocument(enrollment, marks));
+    editorBaseline = editorFingerprint(); editorSourceVersion = enrollmentSourceVersion(latest || enrollment); renderSelectedStudentIdentity(latest || enrollment); setStudentMessage("Enrollment and marks saved.", true);
+  } catch (error) { setStudentMessage(friendlyError(error)); }
+  finally { savingStudent = false; updateStudentEditorState(); renderEnrollmentList(); }
+}
+
+el("student-editor").addEventListener("submit", saveStudentEditor);
+
+async function refreshStudentDirectory() {
+  const button = el("refresh-users"); const message = el("student-directory-message");
+  if (savingStudent || button.disabled) return;
+  button.disabled = true; button.textContent = "Refreshing…"; message.className = "message directory-message"; message.textContent = "Loading current enrollments and marks…";
+  try {
+    const [profiles, records, marks] = await Promise.all([getDocsFromServer(collection(db, "users")), getDocsFromServer(collection(db, "enrollments")), getDocsFromServer(collection(db, "private_marks"))]);
+    users = profiles.docs.map((item) => ({ id: item.id, ...item.data() })); enrollments = records.docs.map((item) => ({ id: item.id, ...item.data() })); privateMarksByEnrollment = new Map(marks.docs.map((item) => [item.id, { id: item.id, ...item.data() }]));
+    privateMarksReady = true; privateMarksFromCache = enrollmentMarksFromCache = false;
+    synchronizeStudentEditor(); renderEnrollmentList(); renderMarksVisibility(); refreshReportCategories(); updateReportSyncStatus(); if (!el("report-table").hidden) generateReport();
+    message.className = "message success directory-message"; message.textContent = "Directory and marks refreshed.";
+    void reconcileRegistrationClaims(); void repairMissingGithubProfiles(users, true);
+  } catch (error) { message.textContent = `Refresh failed. ${friendlyError(error)}`; }
+  finally { button.disabled = false; button.textContent = "Refresh"; }
+}
+
+el("student-editor").addEventListener("input", () => { if (!savingStudent) { setStudentMessage(""); updateStudentEditorState(); } });
+el("student-editor").addEventListener("change", () => { if (!savingStudent) { setStudentMessage(""); updateStudentEditorState(); } });
+el("discard-student-changes").addEventListener("click", () => { if (canLeaveStudentEditor()) { const id = selectedEnrollmentId; if (!selectEnrollment(id, { reload: true })) { clearEditor(); renderEnrollmentList(); } } });
+el("editor-back-to-list").addEventListener("click", () => { if (canLeaveStudentEditor()) { clearEditor(); renderEnrollmentList(); el("user-search").focus(); } });
+el("editor-prev-student").addEventListener("click", () => moveStudentEditor(-1));
+el("editor-next-student").addEventListener("click", () => moveStudentEditor(1));
+el("open-first-enrollment").addEventListener("click", () => { const first = filteredEnrollments()[0]; if (first) selectEnrollment(first.id, { focus: true }); });
+el("collapse-categories").addEventListener("click", () => { const blocks = editorBlocks(); const collapse = !blocks.every((block) => block.querySelector(".category-body").hidden); blocks.forEach((block) => setCategoryCollapsed(block, collapse)); updateStudentEditorState(); });
+el("admin-section-filter").addEventListener("change", renderEnrollmentList);
+el("admin-student-sort").addEventListener("change", renderEnrollmentList);
+el("clear-student-filters").addEventListener("click", () => { el("admin-course-filter").value = "all"; el("admin-section-filter").value = "all"; el("admin-student-sort").value = "registration"; el("user-search").value = ""; renderEnrollmentList(); el("user-search").focus(); });
+window.addEventListener("beforeunload", (event) => { if (studentEditorDirty() || savingStudent) { event.preventDefault(); event.returnValue = ""; } });
 
 function approvedReportEnrollments() { const courseId = el("report-course").value; const section = el("report-section").value; return enrollments.filter((item) => item.approved && item.course_id === courseId && (section === "both" || item.section === section)); }
 function categoryDefinition(categoryName, scoped = approvedReportEnrollments()) { const map = new Map(); scoped.flatMap((item) => markCategories(fullMarksForEnrollment(item)).filter((category) => categoryKey(category.name) === categoryKey(categoryName)).flatMap((category) => category.items || [])).forEach((item) => { const key = categoryKey(item.name); if (key && !map.has(key)) map.set(key, { name: cleanMarkName(item.name), total: Number(item.total || 0) }); }); return [...map.values()]; }
@@ -1384,7 +1601,7 @@ async function refreshReportFromServer() {
   try {
     const [enrollmentSnapshot, privateSnapshot] = await Promise.all([getDocsFromServer(collection(db, "enrollments")), getDocsFromServer(collection(db, "private_marks"))]);
     enrollments = enrollmentSnapshot.docs.map((item) => ({ id: item.id, ...item.data() })); privateMarksByEnrollment = new Map(privateSnapshot.docs.map((item) => [item.id, { id: item.id, ...item.data() }])); privateMarksReady = true; privateMarksFromCache = false; enrollmentMarksFromCache = false;
-    renderEnrollmentList(); renderMarksVisibility(); refreshReportCategories(); generateReport(); setReportSyncStatus(`Current marks loaded directly from Firestore at ${new Date().toLocaleTimeString()}.`);
+    synchronizeStudentEditor(); renderEnrollmentList(); renderMarksVisibility(); refreshReportCategories(); generateReport(); setReportSyncStatus(`Current marks loaded directly from Firestore at ${new Date().toLocaleTimeString()}.`);
   } catch (error) { setReportSyncStatus(`Current marks could not be loaded from Firestore. ${friendlyError(error)}`, true); }
   finally { button.disabled = false; button.textContent = "Refresh & generate"; }
 }
@@ -1430,7 +1647,7 @@ async function uploadMarksCsv() {
   finally { el("upload-marks").disabled = !el("marks-csv").files.length; }
 }
 
-function stopListeners() { [unsubscribeCourses, unsubscribeUsers, unsubscribeEnrollments, unsubscribePrivateMarks, unsubscribeProfile, unsubscribeMyEnrollments, unsubscribeRegistrationRanges, unsubscribeGradingRuns, unsubscribeReviewItems, unsubscribeReviewResults, unsubscribeReviewCriteria, unsubscribeReviewNoteHistory].forEach((unsubscribe) => { if (unsubscribe) unsubscribe(); }); unsubscribeCourses = unsubscribeUsers = unsubscribeEnrollments = unsubscribePrivateMarks = unsubscribeProfile = unsubscribeMyEnrollments = unsubscribeRegistrationRanges = unsubscribeGradingRuns = unsubscribeReviewItems = unsubscribeReviewResults = unsubscribeReviewCriteria = unsubscribeReviewNoteHistory = null; privateMarksByEnrollment = new Map(); privateMarksReady = false; privateMarksFromCache = true; enrollmentMarksFromCache = true; registrationRanges = []; registrationRangesReady = false; gradingRuns = []; selectedReviewRunId = ""; reviewItems = []; reviewResults = new Map(); reviewCriteria = new Map(); reviewReferenceIndex = 0; reviewNoteDrafts.clear(); reviewNoteHistory = []; lastDeletedReviewNote = null; el("review-note-undo").hidden = true; el("review-auto-next").checked = false; el("review-suggestion-message").textContent = ""; closeReviewNoteSuggestions(); resetRegistrationRangeForm(); updateRegistrationRangeHelp(); }
+function stopListeners() { [unsubscribeCourses, unsubscribeUsers, unsubscribeEnrollments, unsubscribePrivateMarks, unsubscribeProfile, unsubscribeMyEnrollments, unsubscribeRegistrationRanges, unsubscribeGradingRuns, unsubscribeReviewItems, unsubscribeReviewResults, unsubscribeReviewCriteria, unsubscribeReviewNoteHistory].forEach((unsubscribe) => { if (unsubscribe) unsubscribe(); }); unsubscribeCourses = unsubscribeUsers = unsubscribeEnrollments = unsubscribePrivateMarks = unsubscribeProfile = unsubscribeMyEnrollments = unsubscribeRegistrationRanges = unsubscribeGradingRuns = unsubscribeReviewItems = unsubscribeReviewResults = unsubscribeReviewCriteria = unsubscribeReviewNoteHistory = null; clearEditor(); savingStudent = false; privateMarksByEnrollment = new Map(); privateMarksReady = false; privateMarksFromCache = true; enrollmentMarksFromCache = true; registrationRanges = []; registrationRangesReady = false; gradingRuns = []; selectedReviewRunId = ""; reviewItems = []; reviewResults = new Map(); reviewCriteria = new Map(); reviewReferenceIndex = 0; reviewNoteDrafts.clear(); reviewNoteHistory = []; lastDeletedReviewNote = null; el("review-note-undo").hidden = true; el("review-auto-next").checked = false; el("review-suggestion-message").textContent = ""; closeReviewNoteSuggestions(); resetRegistrationRangeForm(); updateRegistrationRangeHelp(); }
 
 async function captureGithubProfile(result) {
   if (!result) return;
@@ -1456,8 +1673,8 @@ el("github-login").addEventListener("click", async () => {
 });
 el("registration-course").addEventListener("change", updateRegistrationSections); el("report-course").addEventListener("change", updateReportSections); el("visibility-course").addEventListener("change", () => { el("visibility-message").textContent = ""; renderMarksVisibility(); }); el("save-mark-visibility").addEventListener("click", saveMarksVisibility); el("report-type").addEventListener("change", () => { el("report-category-label").hidden = el("report-type").value !== "category"; }); el("admin-course-filter").addEventListener("change", renderEnrollmentList); el("user-search").addEventListener("input", renderEnrollmentList);
 el("cancel-enrollment").addEventListener("click", () => { addingAnotherCourse = false; renderStudentState(); }); el("add-course").addEventListener("click", () => openEnrollmentForm(true)); el("pending-add-course").addEventListener("click", () => openEnrollmentForm(true));
-el("add-category").addEventListener("click", () => addCategory()); document.querySelectorAll(".user-tab").forEach((button) => button.addEventListener("click", () => { userListMode = button.dataset.userView; document.querySelectorAll(".user-tab").forEach((tab) => tab.classList.toggle("active", tab === button)); renderEnrollmentList(); }));
-el("refresh-users").addEventListener("click", () => { renderEnrollmentList(); void reconcileRegistrationClaims(); void repairMissingGithubProfiles(users, true); }); el("generate-report").addEventListener("click", () => { void refreshReportFromServer(); }); el("download-report").addEventListener("click", downloadReport); el("download-template").addEventListener("click", downloadTemplate); el("marks-csv").addEventListener("change", () => { el("upload-marks").disabled = !el("marks-csv").files.length; }); el("upload-marks").addEventListener("click", uploadMarksCsv); document.querySelectorAll(".signout-button").forEach((button) => button.addEventListener("click", () => signOut(auth)));
+el("add-category").addEventListener("click", () => { const block = addCategory(); addMarkRow(block.querySelector(".category-rows")); updateStudentEditorState(); block.querySelector(".category-name").focus(); }); document.querySelectorAll(".user-tab").forEach((button) => button.addEventListener("click", () => setStudentListMode(button.dataset.userView)));
+el("refresh-users").addEventListener("click", () => { void refreshStudentDirectory(); }); el("generate-report").addEventListener("click", () => { void refreshReportFromServer(); }); el("download-report").addEventListener("click", downloadReport); el("download-template").addEventListener("click", downloadTemplate); el("marks-csv").addEventListener("change", () => { el("upload-marks").disabled = !el("marks-csv").files.length; }); el("upload-marks").addEventListener("click", uploadMarksCsv); document.querySelectorAll(".signout-button").forEach((button) => button.addEventListener("click", () => { if (canLeaveStudentEditor()) signOut(auth); }));
 el("review-run-select").addEventListener("change", () => { void changeReviewRun(); });
 el("review-note").addEventListener("input", editReviewNote);
 el("review-note").addEventListener("focus", () => openReviewNoteSuggestions());

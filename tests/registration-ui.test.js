@@ -42,7 +42,7 @@ function fixture(saved = [], options = {}) {
     updateDoc: async (ref, value) => {const operation = {operation: "update", ref, value}; writes.push(operation); applyOperations([operation]);},
     deleteDoc: async ref => {const operation = {operation: "delete", ref}; writes.push(operation); applyOperations([operation]);},
     writeBatch: () => {const operations = []; return {set: (ref, value) => operations.push({operation: "set", ref, value}), update: (ref, value) => operations.push({operation: "update", ref, value}), delete: ref => operations.push({operation: "delete", ref}), commit: () => commitOperations(operations)};},
-    runTransaction: async (_db, updateFunction) => {const operations = []; const transaction = {get: async ref => ({exists: () => ref.name === "registration_claims" && claimData.has(ref.id), data: () => claimData.get(ref.id)}), set: (ref, value) => operations.push({operation: "set", ref, value}), update: (ref, value) => operations.push({operation: "update", ref, value}), delete: ref => operations.push({operation: "delete", ref})}; const result = await updateFunction(transaction); await commitOperations(operations); return result;},
+    runTransaction: async (_db, updateFunction) => {const operations = []; const transaction = {get: async ref => {const value = ref.name === "courses" ? window.testHooks.getCourse(ref.id) : ({registration_claims: claimData, enrollments: enrollmentData, private_marks: privateMarksData}[ref.name])?.get(ref.id); return {exists: () => Boolean(value), data: () => value};}, set: (ref, value) => operations.push({operation: "set", ref, value}), update: (ref, value) => operations.push({operation: "update", ref, value}), delete: ref => operations.push({operation: "delete", ref})}; const result = await updateFunction(transaction); await commitOperations(operations); return result;},
     confirm: message => {confirmations.push(message); return confirmResult;}, alert: () => {}
   };
   Object.assign(window, helpers, authHelpers, mock);
@@ -54,6 +54,8 @@ function fixture(saved = [], options = {}) {
     renderMarksVisibility,
     saveMarksVisibility,
     selectEnrollment,
+    synchronizeStudentEditor,
+    getCourse: courseById,
     reconcileRegistrationClaims,
     repairMissingGithubProfiles,
     setAdminRecords(nextUsers, nextEnrollments, nextPrivateMarks = []) { users = nextUsers; enrollments = nextEnrollments; privateMarksByEnrollment = new Map(nextPrivateMarks.map(item => [item.id, {...item}])); privateMarksReady = true; renderEnrollmentList(); renderMarksVisibility(); refreshReportCategories(); },
@@ -217,6 +219,106 @@ test("the enrollment list stays within its card without horizontal scrolling", (
   assert.match(itemRule, /width:\s*100%/);
   assert.match(itemRule, /min-width:\s*0/);
   assert.match(contentRule, /flex:\s*1 1 0/);
+});
+
+test("the student directory filters by course, section and identity and sorts registration numbers naturally", async () => {
+  const f = fixture();
+  const profiles = [
+    {id: "ten", first_name: "Amina", registration_number: "2024-BSE-10", user_name: "amina-dev", email: "amina@example.com"},
+    {id: "two", first_name: "Zara", registration_number: "2024-BSE-2", user_name: "zara-dev"},
+    {id: "pending", first_name: "Pending", registration_number: "2024-BSE-3"}
+  ];
+  const records = profiles.map((profile, index) => ({id: `${profile.id}__cloud`, user_id: profile.id, course_id: "cloud", course_code: "CC", section: index === 1 ? "B" : "A", approved: index !== 2, marks: {categories: []}}));
+  records.push({id: "ten__devops", user_id: "ten", course_id: "devops", course_code: "DO", section: "C", approved: true, marks: {categories: []}});
+  const change = (id, value, type = "change") => {f.el(id).value = value; f.el(id).dispatchEvent(new f.window.Event(type, {bubbles: true}));};
+  const ids = () => [...f.el("users-list").querySelectorAll(".user-item")].map(row => row.dataset.enrollmentId);
+  try {
+    f.window.testHooks.setCourses([{id: "cloud", code: "CC", name: "Cloud Computing", sections: ["A", "B"]}, {id: "devops", code: "DO", name: "DevOps", sections: ["C"]}]);
+    f.window.testHooks.setAdminRecords(profiles, records);
+    assert.deepEqual(ids(), ["two__cloud", "ten__cloud", "ten__devops"]);
+    change("admin-course-filter", "cloud"); change("admin-section-filter", "B");
+    assert.deepEqual(ids(), ["two__cloud"]);
+    assert.equal(f.el("enrollment-list-count").textContent, "1 of 1 enrollments");
+    change("admin-section-filter", "all"); change("admin-student-sort", "name");
+    assert.deepEqual(ids(), ["ten__cloud", "two__cloud"]);
+    change("user-search", "amina-dev @example.com", "input");
+    assert.deepEqual(ids(), ["ten__cloud"]);
+    f.el("clear-student-filters").click();
+    assert.deepEqual(ids(), ["two__cloud", "ten__cloud", "ten__devops"]);
+    assert.equal(f.el("pending-users-count").textContent, "1");
+    f.window.document.querySelector('[data-user-view="pending"]').click();
+    assert.deepEqual(ids(), ["pending__cloud"]);
+    assert.equal(f.el("users-list").querySelector(".approve-user").textContent, "Approve");
+  } finally {await f.close();}
+});
+
+test("the student marks editor shows totals, protects drafts, and saves protected and public marks atomically", async () => {
+  const publicMarks = {categories: [{name: "Quiz", items: [{name: "Quiz 1", obtained: 7, total: 10, graded_at: "2026-12-01T12:00:00Z"}]}]};
+  const completeMarks = {categories: [{name: "Participation", items: [{name: "Classwork", obtained: 8, total: 10}]}, ...publicMarks.categories]};
+  const records = ["one", "two"].map((id, index) => ({id: `${id}__cloud`, user_id: id, course_id: "cloud", course_code: "CC", section: "A", approved: true, marks: index ? {categories: []} : publicMarks}));
+  const profiles = ["one", "two"].map((id, index) => ({id, first_name: id, registration_number: `2024-BSE-0${index + 1}`}));
+  const protectedRecords = [{id: records[0].id, marks: completeMarks}];
+  const f = fixture([], {enrollments: records, privateMarks: protectedRecords});
+  try {
+    f.window.testHooks.setCourses([{id: "cloud", code: "CC", name: "Cloud Computing", sections: ["A", "B"], hidden_mark_categories: ["participation"]}]);
+    f.window.testHooks.setAdminRecords(profiles, records, protectedRecords);
+    f.el("open-first-enrollment").click();
+    assert.equal(f.el("editor-marks-total").textContent, "15 / 20");
+    assert.equal(f.el("editor-marks-percent").textContent, "75.0%");
+    assert.equal(f.el("editor-position").textContent, "1 of 2 matching enrollments");
+    assert.equal(f.el("category-editor").querySelector(".category-visibility").textContent, "Administrator only");
+    f.el("collapse-categories").click();
+    assert.equal(f.el("save-student").disabled, true);
+    f.el("collapse-categories").click();
+    const input = f.el("category-editor").querySelector(".mark-obtained");
+    input.value = "9"; input.dispatchEvent(new f.window.Event("input", {bubbles: true}));
+    assert.equal(f.el("editor-marks-total").textContent, "16 / 20");
+    assert.equal(f.el("editor-save-status").textContent, "Unsaved changes");
+    f.setConfirm(false); f.el("editor-next-student").click();
+    assert.equal(f.el("editor-name").textContent, "one");
+    assert.equal(input.value, "9");
+    f.failBatch(); await f.submit("student-editor");
+    assert.match(f.el("admin-message").textContent, /Access denied/);
+    assert.equal(f.el("save-student").disabled, false);
+    await f.submit("student-editor");
+    assert.match(f.el("admin-message").textContent, /saved/);
+    assert.equal(f.el("save-student").disabled, true);
+    const stored = f.privateMarksData.get(records[0].id).marks.categories;
+    assert.equal(stored[0].items[0].obtained, 9);
+    assert.equal(stored[1].items[0].graded_at, "2026-12-01T12:00:00Z");
+    assert.deepEqual(Array.from(f.enrollmentData.get(records[0].id).marks.categories, category => category.name), ["Quiz"]);
+    f.el("editor-next-student").click();
+    assert.equal(f.el("editor-name").textContent, "two");
+    assert.equal(f.el("editor-empty-marks").hidden, false);
+  } finally {await f.close();}
+});
+
+test("the student marks editor rejects an unseen concurrent mark update and preserves the draft", async () => {
+  const marks = {categories: [{name: "Quiz", items: [{name: "Quiz 1", obtained: 5, total: 10}]}]};
+  const record = {id: "student__cloud", user_id: "student", course_id: "cloud", course_code: "CC", section: "A", approved: true, marks};
+  const profile = {id: "student", first_name: "Student", registration_number: "2024-BSE-01"};
+  const f = fixture([], {enrollments: [record], privateMarks: [{id: record.id, marks}]});
+  try {
+    f.window.testHooks.setAdminRecords([profile], [record], [{id: record.id, marks}]);
+    f.window.testHooks.selectEnrollment(record.id);
+    const input = f.el("category-editor").querySelector(".mark-obtained");
+    input.value = "11"; input.dispatchEvent(new f.window.Event("input", {bubbles: true}));
+    await f.submit("student-editor");
+    assert.match(f.el("admin-message").textContent, /between 0 and the maximum/);
+    assert.equal(f.writes.length, 0);
+    input.value = "6"; input.dispatchEvent(new f.window.Event("input", {bubbles: true}));
+    const newer = {id: record.id, marks: {categories: [{name: "Quiz", items: [{name: "Quiz 1", obtained: 9, total: 10}]}]}};
+    f.privateMarksData.set(record.id, newer);
+    await f.submit("student-editor");
+    assert.match(f.el("admin-message").textContent, /Marks changed elsewhere/);
+    assert.equal(f.writes.length, 0);
+    assert.equal(input.value, "6");
+    f.window.testHooks.setAdminRecords([profile], [record], [newer]);
+    f.window.testHooks.synchronizeStudentEditor();
+    assert.equal(f.el("save-student").disabled, true);
+    f.el("discard-student-changes").click();
+    assert.equal(f.el("category-editor").querySelector(".mark-obtained").value, "9");
+  } finally {await f.close();}
 });
 
 test("registered-user GitHub usernames open the matching profile in a new tab", async () => {

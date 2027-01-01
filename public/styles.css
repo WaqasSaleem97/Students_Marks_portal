@@ -26,6 +26,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .secondary { background: #e9edf3; color: #172033; }
 .secondary:hover { background: #dce2ea; }
 .dashboard { width: min(1100px, 100%); margin: 0 auto; }
+#admin-view:has(#admin-panel-students:not([hidden])) { width: min(1350px, 100%); }
 .dashboard-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
 .header-actions { display: flex; gap: 10px; align-items: center; }
 .dashboard-header h1, .section-heading h2, .profile-heading h2 { margin: 0; }
@@ -78,6 +79,20 @@ tfoot td:last-child { border-radius: 0 0 10px 0; }
 .admin-tab-panel:focus-visible { outline: 3px solid rgba(44,100,246,.2); outline-offset: 4px; }
 .admin-management-panel { display: grid; gap: 22px; }
 .admin-grid { display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 22px; align-items: start; }
+.students-workspace { grid-template-columns: minmax(290px, 345px) minmax(0, 1fr); }
+.students-workspace > * { min-width: 0; }
+@media (min-width: 761px) {
+  .students-workspace .users-card { position: sticky; top: 12px; max-height: calc(100dvh - 24px); display: flex; flex-direction: column; }
+  .students-workspace .users-card > :not(.users-list) { flex-shrink: 0; }
+}
+.student-filters { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 10px; margin-top: 12px; }
+.student-filters label, .student-filters select { min-width: 0; }
+.student-filters select { padding: 9px 8px; font-size: 12px; }
+.student-sort { grid-column: 1 / -1; }
+.student-list-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 13px; color: #667085; font-size: 12px; }
+.student-list-toolbar button { padding: 6px 9px; font-size: 11px; }
+.directory-message { min-height: 0; margin: 7px 0; font-size: 12px; }
+.directory-message:empty { display: none; }
 .course-admin-card { padding: 24px; background: #fff; border: 1px solid #e5e9f0; border-radius: 18px; box-shadow: 0 12px 35px rgba(23,32,51,.07); }
 .course-form { display: grid; grid-template-columns: 1.5fr .7fr 1fr auto; gap: 14px; align-items: end; }
 .course-form-actions { display: flex; align-items: center; gap: 8px; }
@@ -119,8 +134,23 @@ tfoot td:last-child { border-radius: 0 0 10px 0; }
 .user-tab span { min-width: 21px; padding: 2px 6px; border-radius: 999px; background: #dfe5ee; font-size: 11px; }
 .user-tab.active span { background: #172033; color: #fff; }
 .small { width: auto; padding: 8px 11px; font-size: 13px; }
-.users-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 14px; max-height: 68vh; overflow-x: hidden; overflow-y: auto; }
-.user-item { display: flex; width: 100%; min-width: 0; flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; background: #f7f9fc; color: #172033; border: 1px solid #e4e9f1; text-align: left; }
+.users-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 10px; min-height: 45px; max-height: 57vh; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; padding-right: 3px; }
+.user-item { display: flex; width: 100%; min-width: 0; flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 9px; padding: 11px; background: #f8fafc; color: #172033; border: 1px solid #e4e9f1; border-radius: 11px; text-align: left; cursor: pointer; }
+.user-item:focus-visible { outline: 2px solid #8daaf7; outline-offset: -2px; }
+.student-avatar { display: grid; place-items: center; width: 31px; height: 31px; flex: 0 0 auto; border-radius: 9px; background: #e7edf9; color: #24469b !important; font-size: 12px; font-weight: 800 !important; }
+.user-item .user-item-content strong { color: #172033; font-size: 13px; line-height: 1.4; }
+.user-item .student-registration { color: #344054; font-weight: 700; }
+.user-item .student-course-label { color: #526071; line-height: 1.4; }
+.user-item.active { box-shadow: inset 3px 0 #4266c7; }
+.enrollment-actions { flex: 0 0 auto; max-width: 100%; }
+.enrollment-actions summary { list-style: none; cursor: pointer; color: #475467; font-size: 17px; padding: 3px 7px; border-radius: 7px; }
+.enrollment-actions summary::-webkit-details-marker { display: none; }
+.enrollment-actions summary:hover { background: #e4e9f1; }
+.enrollment-actions[open] { flex: 1 0 100%; border-top: 1px solid #e0e6f0; padding-top: 6px; }
+.user-item:has(.enrollment-actions[open]) { flex-wrap: wrap; }
+.enrollment-menu { display: grid; gap: 5px; margin-top: 5px; }
+.enrollment-menu .pending-action { display: block; width: 100%; height: auto; padding: 8px; font-size: 12px; text-align: left; }
+.user-item .quick-approve { width: auto; padding: 5px 8px; font-size: 11px; margin-top: 3px; }
 .user-item-content { display: flex; min-width: 0; max-width: 100%; flex: 1 1 0; flex-direction: column; align-items: flex-start; gap: 4px; }
 .user-item-content > * { max-width: 100%; overflow-wrap: anywhere; }
 .user-item:hover, .user-item.active { background: #eaf0ff; border-color: #8daaf7; }
@@ -148,6 +178,28 @@ tfoot td:last-child { border-radius: 0 0 10px 0; }
 .github-profile-link:hover { color: #172f72; }
 .github-profile-link:focus-visible { border-radius: 3px; outline: 3px solid rgba(44,100,246,.2); outline-offset: 2px; }
 .editor-title { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; margin-bottom: 20px; }
+.student-empty { display: grid; justify-items: center; gap: 10px; padding: 65px 16px; }
+.student-empty-icon { display: grid; place-items: center; width: 55px; height: 55px; border-radius: 15px; color: #24469b; background: #eaf0ff; font-size: 25px; }
+.student-empty h2 { margin: 0; }
+.student-empty p { max-width: 410px; }
+.student-empty button { margin-top: 10px; }
+.student-editor-nav { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; justify-content: space-between; padding-bottom: 15px; margin-bottom: 20px; border-bottom: 1px solid #e5e9f0; }
+.student-editor-nav > span { color: #667085; font-size: 12px; }
+.student-editor-nav > div, .editor-category-actions, .editor-save-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.editor-person { display: flex; align-items: flex-start; gap: 13px; min-width: 0; }
+.editor-person > div { min-width: 0; overflow-wrap: anywhere; }
+.editor-person h2 { margin: 3px 0 0; }
+.editor-person .eyebrow { margin: 0; }
+.editor-avatar { width: 48px; height: 48px; font-size: 19px; border-radius: 12px; }
+.editor-enrollment-details { border: 1px solid #e1e6ee; background: #f8fafc; padding: 16px; border-radius: 12px; }
+.editor-enrollment-details h3 { margin: 0 0 12px; font-size: 15px; }
+.editor-enrollment-details .form-grid { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr); }
+.editor-enrollment-details input, .editor-enrollment-details select { min-width: 0; }
+.editor-mark-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin-top: 16px; }
+.editor-mark-summary > div { display: grid; gap: 7px; min-width: 0; padding: 13px; border: 1px solid #e1e6ee; border-radius: 11px; background: #f8fafc; }
+.editor-mark-summary span { font-size: 11px; color: #667085; font-weight: 650; }
+.editor-mark-summary strong { font-size: clamp(15px, 2vw, 21px); overflow-wrap: anywhere; }
+.editor-summary-help { font-size: 11px; margin: 8px 0 0; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; }
 fieldset { margin: 22px 0 0; padding: 16px; border: 1px solid #e1e6ee; border-radius: 12px; }
 legend { padding: 0 7px; font-weight: 800; }
@@ -162,8 +214,26 @@ legend { padding: 0 7px; font-weight: 800; }
 .assessments-heading h3 { margin: 0; }
 .assessments-heading p { margin: 5px 0 0; }
 .category-block { background: #fafbfc; }
+.students-workspace .category-block { min-width: 0; margin-top: 12px; padding: 13px; }
 .category-heading { display: flex; gap: 12px; align-items: center; }
-.category-heading .category-name { margin: 0; font-weight: 750; }
+.category-heading .category-name { margin: 0; min-width: 0; font-weight: 750; }
+.category-collapse { flex: 0 0 auto; min-width: 34px; }
+.category-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 2px; font-size: 12px; color: #475467; }
+.category-visibility { color: #087a55; font-size: 11px; font-weight: 700; }
+.category-visibility.is-hidden { color: #9a5800; }
+.students-workspace .mark-row { grid-template-columns: minmax(0, 1.65fr) minmax(0, .72fr) minmax(0, .72fr) 34px; align-items: end; gap: 8px; }
+.students-workspace .mark-row label { min-width: 0; font-size: 11px; }
+.students-workspace .mark-row input { margin-top: 5px; min-width: 0; padding: 9px 7px; }
+.students-workspace .remove-row { width: 34px; height: 36px; }
+.editor-empty-marks { padding: 25px 16px; text-align: center; border: 1px dashed #cfd6e1; border-radius: 12px; margin-top: 14px; background: #fafbfc; }
+.editor-empty-marks p { font-size: 13px; margin: 5px 0 0; }
+.editor-save-bar { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 20px; padding: 12px 0 8px; background: #fff; border-top: 1px solid #e1e6ee; box-shadow: 0 -5px 12px rgba(23,32,51,.035); }
+.editor-save-bar > div:first-child { flex: 1 1 130px; min-width: 0; }
+.editor-save-bar strong { font-size: 12px; color: #087a55; }
+.editor-save-bar strong.dirty { color: #875300; }
+.editor-save-bar .message { margin: 4px 0 0; min-height: 0; font-size: 12px; }
+.editor-save-bar .message:empty { display: none; }
+.editor-save-actions #save-student { width: auto; margin: 0; padding: 10px 13px; font-size: 13px; }
 .category-actions { display: flex; gap: 8px; flex: 0 0 auto; }
 .danger { background: #fff0f0; color: #b42318; }
 .danger:hover { background: #ffdede; }
@@ -314,6 +384,10 @@ legend { padding: 0 7px; font-weight: 800; }
   .admin-tabs { display: flex; }
   .admin-tab { flex: 1 0 180px; }
   .admin-grid { grid-template-columns: 1fr; }
+  .students-workspace .users-list { max-height: 46vh; }
+  .students-workspace .editor-mark-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .editor-enrollment-details .form-grid { grid-template-columns: 1fr 1fr; }
+  .editor-enrollment-details .form-grid label:first-child { grid-column: 1 / -1; }
   .course-form { grid-template-columns: 1fr 1fr; }
   .registration-range-form-grid { grid-template-columns: 1fr 1fr; }
   .users-card { position: static; }
@@ -328,6 +402,15 @@ legend { padding: 0 7px; font-weight: 800; }
   .image-viewer-fit { font-size: 12px; }
   .image-viewer-help { display: none; }
 }
+@media (min-width: 761px) and (max-width: 1150px) {
+  .students-workspace { grid-template-columns: minmax(260px, 300px) minmax(0, 1fr); gap: 14px; }
+  .students-workspace .users-card, .students-workspace .editor-card { padding: 16px; }
+  .editor-enrollment-details .form-grid { grid-template-columns: 1fr 1fr; }
+  .editor-enrollment-details .form-grid label:first-child { grid-column: 1 / -1; }
+  .students-workspace .category-heading { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; }
+  .students-workspace .category-actions { grid-column: 1 / -1; }
+  .editor-mark-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 480px) {
   .profile-card, .marks-card { padding: 20px; }
   .profile-details { grid-template-columns: 1fr; }
@@ -336,6 +419,15 @@ legend { padding: 0 7px; font-weight: 800; }
   .remove-row { width: 100%; }
   .assessments-heading, .category-heading { align-items: stretch; flex-direction: column; }
   .category-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .students-workspace .users-card, .students-workspace .editor-card { padding: 15px; }
+  .students-workspace .category-heading { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; }
+  .students-workspace .category-actions { grid-column: 1 / -1; }
+  .students-workspace .mark-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 34px; padding-top: 8px; border-top: 1px solid #e1e6ee; }
+  .students-workspace .mark-row > label:first-child { grid-column: 1 / -1; }
+  .editor-title { flex-wrap: wrap; gap: 9px; }
+  .editor-enrollment-details .form-grid { grid-template-columns: 1fr; }
+  .editor-save-actions { width: 100%; }
+  .editor-save-actions #save-student { flex: 1; }
   .report-controls { grid-template-columns: 1fr; }
   .report-controls button { width: 100%; }
   .course-form, .compact-profile { grid-template-columns: 1fr; }
