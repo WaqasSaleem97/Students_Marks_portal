@@ -4,9 +4,9 @@ export function reviewNoteIdentity(note) {
   return String(note || "").trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-export function matchingReviewNotes(history, items, query, reviewerUid, limit = 8) {
+export function matchingReviewNotes(history, items, query, reviewerUid, limit = 8, includeRecent = false) {
   const search = reviewNoteIdentity(query);
-  if (!search) return [];
+  if (!search && !includeRecent) return [];
   const known = new Map();
   for (const entry of history) {
     const key = reviewNoteIdentity(entry.note);
@@ -18,11 +18,22 @@ export function matchingReviewNotes(history, items, query, reviewerUid, limit = 
     const key = reviewNoteIdentity(note);
     if (key && !known.has(key)) known.set(key, note);
   }
-  const words = search.split(" ");
+  const words = search ? search.split(" ") : [];
   return [...known.entries()]
     .filter(([key, note]) => note && words.every((word) => key.includes(word)))
     .sort(([left], [right]) => Number(right.startsWith(search)) - Number(left.startsWith(search)))
     .slice(0, limit).map(([, note]) => note);
+}
+
+// Keep the criterion-first order and wrap around. Pending evidence takes
+// priority over deferred evidence, and the currently displayed item is excluded.
+export function nextUnresolvedReview(groups, questionIndex, studentIndex) {
+  const positions = groups.flatMap((group, q) => group.items.map((item, s) => ({ questionIndex: q, studentIndex: s, decision: item.decision })));
+  const current = positions.findIndex((position) => position.questionIndex === questionIndex && position.studentIndex === studentIndex);
+  const following = [...positions.slice(current + 1), ...positions.slice(0, Math.max(0, current))];
+  const next = following.find((position) => !FINAL_REVIEW_DECISIONS.has(position.decision) && position.decision !== "review-later")
+    || following.find((position) => position.decision === "review-later");
+  return next ? { questionIndex: next.questionIndex, studentIndex: next.studentIndex } : null;
 }
 
 export function groupReviewItems(items = []) {

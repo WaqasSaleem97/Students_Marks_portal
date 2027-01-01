@@ -3,7 +3,7 @@ import test from "node:test";
 import fs from "node:fs";
 import vm from "node:vm";
 import { webcrypto } from "node:crypto";
-import { decisionPoints, groupReviewItems, projectedScore, reviewProgress, selectedReferenceCandidates, reviewNoteIdentity, matchingReviewNotes } from "../public/manual-review.js";
+import { decisionPoints, groupReviewItems, projectedScore, reviewProgress, selectedReferenceCandidates, reviewNoteIdentity, matchingReviewNotes, nextUnresolvedReview } from "../public/manual-review.js";
 
 const items = [
   { id: "b", enrollment_id: "test-002__cc", registration_number: "TEST-STUDENT-002", criterion_id: "question-2", criterion_order: 1, criterion_label: "Question 2", decision: "pending", automatic_points: 0, max_points: 1 },
@@ -68,6 +68,9 @@ test("the administrator portal exposes question-first comparison and finalizatio
   assert.match(app, /addEventListener\("wheel"/);
   assert.doesNotMatch(html, /id="review-save-note"/);
   assert.match(html, /id="review-note-suggestions"/);
+  assert.ok(html.indexOf('id="review-note"') < html.indexOf('id="review-invalid"'));
+  assert.match(html, /id="review-auto-next"/);
+  assert.match(html, /id="review-next-unresolved"/);
 });
 
 // Exercise the actual review UI and transaction code without contacting Firebase.
@@ -85,12 +88,12 @@ function noteFixture() {
   let fail = false;
   let writes = 0;
   const ctx = vm.createContext({
-    el, groupReviewItems, reviewProgress, projectedScore, decisionPoints, selectedReferenceCandidates, reviewNoteIdentity, matchingReviewNotes,
+    el, groupReviewItems, reviewProgress, projectedScore, decisionPoints, selectedReferenceCandidates, reviewNoteIdentity, matchingReviewNotes, nextUnresolvedReview,
     document: { createElement: element }, crypto: webcrypto, TextEncoder,
     reviewStatusLabel: String, markNumber: String, friendlyError: (error) => error.message,
     reviewItems: [...records.values()].map((item) => ({ ...item })), reviewResults: new Map(), reviewCriteria: new Map(),
     gradingRuns: [{ ...storedRun }], selectedReviewRunId: "run", reviewQuestionIndex: 0, reviewStudentIndex: 0, reviewReferenceIndex: 0,
-    reviewNoteDrafts: new Map(), reviewNoteHistory: [], reviewNoteSuggestionKey: "", savingReviewDecision: false, confirmingReview: false, savingReferenceSelection: false, deletingReviewRunId: "",
+    reviewNoteDrafts: new Map(), reviewNoteHistory: [], reviewNoteSuggestionKey: "", browsingReviewNotes: false, lastDeletedReviewNote: null, savingReviewDecision: false, confirmingReview: false, savingReferenceSelection: false, deletingReviewRunId: "",
     currentUser: { uid: "reviewer" }, db: {}, doc: (_db, ...path) => path, serverTimestamp: () => "now",
     setDoc: async (ref, value) => { if (fail) throw new Error("Save failed"); storedSuggestions.set(ref[3], { ...value }); },
     runTransaction: async (_db, callback) => {
@@ -121,7 +124,7 @@ test("a rejection saves the typed note even when rendering or snapshots occur", 
   assert.equal(await f.ctx.saveReviewDecision("invalid"), true);
   assert.equal(f.records.get("a").decision, "invalid");
   assert.equal(f.records.get("a").reviewer_note, "Build number is odd; please show an even result.");
-  assert.equal(f.el("review-note-status").textContent, "");
+  assert.equal(f.el("review-note-status").textContent, "✓ Note saved");
   assert.equal([...f.storedSuggestions.values()][0].note, "Build number is odd; please show an even result.");
   assert.equal(f.storedRun.pending_count, 1);
 });
@@ -186,14 +189,15 @@ test("selecting a suggestion fills the editor and deleting one does not erase pa
   const f = noteFixture();
   f.type("Previously");
   const dropdown = f.el("review-note-suggestions");
+  const options = f.el("review-note-options");
   assert.equal(dropdown.hidden, false);
-  const [choice] = dropdown.children[0].children;
+  const [choice] = options.children[0].children;
   choice.events.click();
   assert.equal(f.el("review-note").value, "Previously saved");
   assert.equal(dropdown.hidden, true);
   await f.ctx.moveReviewStudent(1);
   f.type("saved");
-  const [, remove] = dropdown.children[0].children;
+  const [, remove] = options.children[0].children;
   await f.ctx.deleteReviewNoteSuggestion("Previously saved", remove);
   assert.equal(dropdown.hidden, true);
   assert.equal(f.records.get("a").reviewer_note, "Previously saved");
@@ -202,4 +206,66 @@ test("selecting a suggestion fills the editor and deleting one does not erase pa
   f.type("Previously");
   assert.equal(dropdown.hidden, true);
   assert.equal(f.el("review-note").value, "Previously");
+});
+
+test("saved-note browsing filters independently of the student's current draft", () => {
+  const f = noteFixture();
+  f.ctx.reviewNoteHistory = [{ id: "one", note: "Odd build number.", deleted: false }, { id: "two", note: "Missing console output.", deleted: false }];
+  f.type("My own unfinished explanation.");
+  f.ctx.openReviewNoteSuggestions(true);
+  assert.equal(f.el("review-note-suggestions").hidden, false);
+  assert.equal(f.el("review-note-options").children.length, 3);
+  f.el("review-note-search").value = "console";
+  f.ctx.renderReviewNoteSuggestions();
+  assert.equal(f.el("review-note-options").children.length, 1);
+  assert.equal(f.el("review-note-options").children[0].children[0].textContent, "Missing console output.");
+  assert.equal(f.el("review-note").value, "My own unfinished explanation.");
+  f.el("review-note-search").value = "unmatched";
+  f.ctx.renderReviewNoteSuggestions();
+  assert.equal(f.el("review-note-empty").hidden, false);
+  assert.equal(f.el("review-note-suggestions").hidden, false);
+});
+
+test("delete undo restores the suggestion without changing the current note or past reviews", async () => {
+  const f = noteFixture();
+  f.ctx.openReviewNoteSuggestions(true);
+  const [choice, remove] = f.el("review-note-options").children[0].children;
+  await f.ctx.deleteReviewNoteSuggestion(choice.textContent, remove);
+  assert.equal(f.el("review-note-undo").hidden, false);
+  assert.equal(f.el("review-note-options").children.length, 0);
+  await f.ctx.undoReviewNoteDeletion();
+  assert.equal(f.el("review-note-undo").hidden, true);
+  assert.equal(f.el("review-note-options").children.length, 1);
+  assert.equal(f.records.get("a").reviewer_note, "Previously saved");
+  assert.equal([...f.storedSuggestions.values()][0].deleted, false);
+});
+
+test("next unresolved follows criterion order, skips decided items, and prioritizes pending over deferred", () => {
+  const groups = [{ items: [{ decision: "valid" }, { decision: "review-later" }, { decision: "invalid" }] }, { items: [{ decision: "pending" }, { decision: "pending" }] }];
+  assert.deepEqual(nextUnresolvedReview(groups, 0, 0), { questionIndex: 1, studentIndex: 0 });
+  assert.deepEqual(nextUnresolvedReview(groups, 1, 1), { questionIndex: 1, studentIndex: 0 });
+  groups[1].items[0].decision = "valid";
+  groups[1].items[1].decision = "valid";
+  assert.deepEqual(nextUnresolvedReview(groups, 1, 1), { questionIndex: 0, studentIndex: 1 });
+  assert.equal(nextUnresolvedReview(groups, 0, 1), null);
+});
+
+test("automatic advancement is optional and only happens after a successful save", async () => {
+  const f = noteFixture();
+  f.type("First note");
+  await f.ctx.decideAndAdvance("invalid");
+  assert.equal(f.ctx.reviewStudentIndex, 0);
+  f.el("review-auto-next").checked = true;
+  f.type("Second note");
+  await f.ctx.decideAndAdvance("invalid");
+  assert.equal(f.records.get("a").reviewer_note, "Second note");
+  assert.equal(f.ctx.reviewStudentIndex, 1);
+  assert.equal(f.el("review-note").value, "");
+  assert.equal(f.el("review-progress-label").textContent, "2 of 3 reviewed");
+  f.type("Draft after failed save");
+  f.fail();
+  await f.ctx.decideAndAdvance("valid");
+  assert.equal(f.ctx.reviewStudentIndex, 1);
+  assert.equal(f.el("review-note").value, "Draft after failed save");
+  assert.equal(f.records.get("b").decision, "pending");
 });

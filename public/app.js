@@ -4,7 +4,7 @@ import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, qu
 import { firebaseConfig } from "./firebase-config.js";
 import { beginMobileGithubSignIn, fetchGithubProfileById, githubAccountId, githubProfileFromFirebaseUser, GITHUB_PROFILE_CACHE_KEY, mergeGithubProfiles, resolveGithubProfile, shouldUseMobileGithubSignIn } from "./auth-flow.js";
 import { defaultRegistrationRange, normalizeRegistration, validateRegistrationRange, effectiveRegistrationRanges, formatRegistration, describeRegistrationRange, isRegistrationAllowed } from "./registration-ranges.js";
-import { decisionPoints, groupReviewItems, projectedScore, reviewProgress, selectedReferenceCandidates, reviewNoteIdentity, matchingReviewNotes } from "./manual-review.js";
+import { decisionPoints, groupReviewItems, projectedScore, reviewProgress, selectedReferenceCandidates, reviewNoteIdentity, matchingReviewNotes, nextUnresolvedReview } from "./manual-review.js";
 
 const firebaseApp = initializeApp(firebaseConfig);
 const auth = getAuth(firebaseApp);
@@ -68,6 +68,8 @@ let confirmingReview = false;
 const reviewNoteDrafts = new Map();
 let reviewNoteHistory = [];
 let reviewNoteSuggestionKey = "";
+let browsingReviewNotes = false;
+let lastDeletedReviewNote = null;
 let savingReferenceSelection = false;
 let deletingReviewRunId = "";
 const imageViewerState = { zoom: 1, baseWidth: 0, baseHeight: 0, dragging: false, startX: 0, startY: 0, scrollLeft: 0, scrollTop: 0, trigger: null };
@@ -618,6 +620,11 @@ function renderReviewPanel() {
   const group = groups[reviewQuestionIndex];
   reviewStudentIndex = Math.min(Math.max(reviewStudentIndex, 0), Math.max(0, (group?.items.length || 1) - 1));
   const item = group?.items[reviewStudentIndex];
+  el("review-progress-label").textContent = `${progress.resolved} of ${progress.total} reviewed`;
+  el("review-progress-bar").max = Math.max(1, progress.total);
+  el("review-progress-bar").value = progress.resolved;
+  el("review-progress-remaining").textContent = progress.pending ? `${progress.pending} remaining${progress.deferred ? ` · ${progress.deferred} deferred` : ""}` : (progress.total ? "All evidence reviewed" : "No evidence to review");
+  el("review-next-unresolved").disabled = busy || !nextUnresolvedReview(groups, reviewQuestionIndex, reviewStudentIndex);
   el("review-progress-row").hidden = !item;
   el("review-evidence-card").hidden = !item;
 
@@ -633,6 +640,8 @@ function renderReviewPanel() {
     el("review-student").textContent = `${item.registration_number || "No registration"} · ${item.github_username || "No username"}`;
     const decisionLabels = { pending: "Pending", valid: "Evidence valid", invalid: "Evidence invalid", "review-later": "Review later" };
     el("review-decision-status").textContent = decisionLabels[item.decision] || "Pending";
+    const decisionClass = { valid: " review-decision-valid", invalid: " review-decision-invalid", "review-later": " review-decision-deferred" };
+    el("review-decision-status").className = `badge${decisionClass[item.decision] || ""}`;
     el("review-expected-filename").textContent = item.expected_filename || "";
 
     const criterion = reviewCriteria.get(String(group.id));
@@ -691,9 +700,13 @@ function renderReviewPanel() {
     el("review-ocr-text").textContent = item.ocr_text || "No saved OCR text is available for this image.";
     const note = reviewNoteDrafts.get(reviewNoteKey(item)) ?? (item.reviewer_note || "");
     if (el("review-note").value !== note) el("review-note").value = note;
-    [["review-valid", "valid"], ["review-invalid", "invalid"], ["review-later", "review-later"]].forEach(([id, decision]) => el(id).classList.toggle("selected", item.decision === decision));
+    [["review-valid", "valid"], ["review-invalid", "invalid"], ["review-later", "review-later"]].forEach(([id, decision]) => {
+      el(id).classList.toggle("selected", item.decision === decision);
+      el(id).setAttribute("aria-pressed", String(item.decision === decision));
+    });
     const locked = busy || ["staging", "finalizing", "finalized"].includes(run.status);
     el("review-note").disabled = locked;
+    el("review-auto-next").disabled = locked;
     ["review-valid", "review-invalid", "review-later"].forEach((id) => { el(id).disabled = locked; });
   }
 
@@ -735,15 +748,18 @@ function updateReviewNoteHistory(id, note, deleted) {
 
 function closeReviewNoteSuggestions() {
   reviewNoteSuggestionKey = "";
-  const list = el("review-note-suggestions");
-  list.hidden = true;
-  list.replaceChildren();
+  browsingReviewNotes = false;
+  el("review-note-suggestions").hidden = true;
+  el("review-note-browse").setAttribute("aria-expanded", "false");
+  el("review-note-options").replaceChildren();
 }
 
-function openReviewNoteSuggestions() {
+function openReviewNoteSuggestions(browse = false) {
   const item = currentReviewItem();
   if (!item || el("review-note").disabled) return;
+  browsingReviewNotes = browse === true;
   reviewNoteSuggestionKey = reviewNoteKey(item);
+  if (browsingReviewNotes) el("review-note-search").value = "";
   renderReviewNoteSuggestions();
 }
 
@@ -754,9 +770,16 @@ function renderReviewNoteSuggestions() {
     closeReviewNoteSuggestions();
     return;
   }
-  const notes = matchingReviewNotes(reviewNoteHistory, reviewItems, el("review-note").value, currentUser?.uid);
-  list.replaceChildren();
-  list.hidden = !notes.length;
+  const query = browsingReviewNotes ? el("review-note-search").value : el("review-note").value;
+  const notes = matchingReviewNotes(reviewNoteHistory, reviewItems, query, currentUser?.uid, browsingReviewNotes ? 50 : 8, browsingReviewNotes || !query.trim());
+  const options = el("review-note-options");
+  options.replaceChildren();
+  list.hidden = !notes.length && !browsingReviewNotes;
+  el("review-note-browse").setAttribute("aria-expanded", String(!list.hidden));
+  el("review-note-search-label").hidden = !browsingReviewNotes;
+  el("review-note-suggestion-title").textContent = query.trim() ? `Matching notes (${notes.length})` : "Recent notes";
+  el("review-note-empty").hidden = Boolean(notes.length);
+  el("review-note-empty").textContent = query.trim() ? "No matching notes. You can search another word or write your own reason." : "No saved notes yet. Your next review decision will save a new note.";
   for (const note of notes) {
     const row = document.createElement("div"); row.className = "review-note-suggestion";
     const choice = document.createElement("button"); choice.type = "button"; choice.className = "small review-note-choice"; choice.textContent = note;
@@ -766,7 +789,7 @@ function renderReviewNoteSuggestions() {
     const remove = document.createElement("button"); remove.type = "button"; remove.className = "small review-note-delete"; remove.textContent = "Delete";
     remove.setAttribute("aria-label", `Delete suggested note: ${note}`);
     remove.addEventListener("click", () => { void deleteReviewNoteSuggestion(note, remove); });
-    row.append(choice, remove); list.append(row);
+    row.append(choice, remove); options.append(row);
   }
 }
 
@@ -779,6 +802,8 @@ async function deleteReviewNoteSuggestion(note, button) {
     await setDoc(doc(db, "admins", uid, "review_note_suggestions", id), { note, deleted: true, updated_at: serverTimestamp() });
     if (currentUser?.uid !== uid) return;
     updateReviewNoteHistory(id, note, true);
+    lastDeletedReviewNote = { id, note, uid };
+    el("review-note-undo").hidden = false;
     el("review-suggestion-message").className = "message success";
     el("review-suggestion-message").textContent = "Suggestion removed. Existing student reviews are unchanged.";
     renderReviewNoteSuggestions();
@@ -790,12 +815,36 @@ async function deleteReviewNoteSuggestion(note, button) {
   }
 }
 
+async function undoReviewNoteDeletion() {
+  const deleted = lastDeletedReviewNote;
+  const button = el("review-note-undo");
+  if (!deleted || deleted.uid !== currentUser?.uid || button.disabled) return;
+  button.disabled = true;
+  try {
+    await setDoc(doc(db, "admins", deleted.uid, "review_note_suggestions", deleted.id), { note: deleted.note, deleted: false, updated_at: serverTimestamp() });
+    if (currentUser?.uid !== deleted.uid) return;
+    updateReviewNoteHistory(deleted.id, deleted.note, false);
+    if (lastDeletedReviewNote === deleted) { lastDeletedReviewNote = null; button.hidden = true; }
+    el("review-suggestion-message").className = "message success";
+    el("review-suggestion-message").textContent = "Suggestion restored.";
+    renderReviewNoteSuggestions();
+  } catch (error) {
+    el("review-suggestion-message").className = "message";
+    el("review-suggestion-message").textContent = friendlyError(error);
+  } finally { button.disabled = false; }
+}
+
 function updateReviewNoteControls(run, item) {
   if (!run) return;
   const dirty = Boolean(item && reviewNoteDrafts.has(reviewNoteKey(item)));
   const locked = ["staging", "finalizing", "finalized"].includes(run.status);
   const busy = savingReviewDecision || confirmingReview;
-  el("review-note-status").textContent = dirty ? "Unsaved note" : "";
+  const status = el("review-note-status");
+  status.textContent = savingReviewDecision ? "Saving…" : dirty ? "Unsaved note" : item?.reviewer_note ? "✓ Note saved" : "No note";
+  status.className = `review-note-status${dirty ? " dirty" : item?.reviewer_note ? " saved" : ""}`;
+  el("review-note-length").textContent = `${el("review-note").value.length}/1000`;
+  el("review-note-clear").disabled = !item || locked || busy || !el("review-note").value;
+  el("review-note-browse").disabled = !item || locked || busy;
   const confirmed = Boolean(run.review_completed_at) || locked;
   el("review-confirm").hidden = locked || (confirmed && !dirty);
   el("review-confirm").disabled = busy;
@@ -810,8 +859,16 @@ function editReviewNote() {
   if (note === (item.reviewer_note || "")) reviewNoteDrafts.delete(key);
   else reviewNoteDrafts.set(key, note);
   updateReviewNoteControls(run, item);
-  el("review-suggestion-message").textContent = "";
+  if (!lastDeletedReviewNote) el("review-suggestion-message").textContent = "";
   openReviewNoteSuggestions();
+}
+
+function clearReviewNote() {
+  if (el("review-note-clear").disabled) return;
+  el("review-note").value = "";
+  editReviewNote();
+  el("review-note").focus();
+  closeReviewNoteSuggestions();
 }
 
 function currentReviewCriterion() {
@@ -953,8 +1010,38 @@ async function changeReviewRun() {
   select.value = runId; selectReviewRun(runId);
 }
 
-async function moveReviewQuestion(direction) { if (!await savePendingReviewNote()) return; const groups = groupReviewItems(reviewItems); reviewQuestionIndex = Math.min(Math.max(reviewQuestionIndex + direction, 0), Math.max(0, groups.length - 1)); reviewStudentIndex = 0; reviewReferenceIndex = 0; el("review-reference-message").textContent = ""; el("review-reference-decision-message").textContent = ""; renderReviewPanel(); }
-async function moveReviewStudent(direction) { if (!await savePendingReviewNote()) return; const group = groupReviewItems(reviewItems)[reviewQuestionIndex]; reviewStudentIndex = Math.min(Math.max(reviewStudentIndex + direction, 0), Math.max(0, (group?.items.length || 1) - 1)); renderReviewPanel(); }
+function goToReviewPosition(questionIndex, studentIndex) {
+  if (questionIndex !== reviewQuestionIndex) {
+    reviewReferenceIndex = 0;
+    el("review-reference-message").textContent = "";
+    el("review-reference-decision-message").textContent = "";
+  }
+  reviewQuestionIndex = questionIndex;
+  reviewStudentIndex = studentIndex;
+  closeReviewNoteSuggestions();
+  el("review-message").textContent = "";
+  renderReviewPanel();
+}
+
+async function moveReviewQuestion(direction) { if (!await savePendingReviewNote()) return; const groups = groupReviewItems(reviewItems); goToReviewPosition(Math.min(Math.max(reviewQuestionIndex + direction, 0), Math.max(0, groups.length - 1)), 0); }
+async function moveReviewStudent(direction) { if (!await savePendingReviewNote()) return; const group = groupReviewItems(reviewItems)[reviewQuestionIndex]; goToReviewPosition(reviewQuestionIndex, Math.min(Math.max(reviewStudentIndex + direction, 0), Math.max(0, (group?.items.length || 1) - 1))); }
+
+async function moveToNextUnresolved() {
+  if (!await savePendingReviewNote()) return false;
+  const next = nextUnresolvedReview(groupReviewItems(reviewItems), reviewQuestionIndex, reviewStudentIndex);
+  if (!next) return false;
+  goToReviewPosition(next.questionIndex, next.studentIndex);
+  return true;
+}
+
+async function decideAndAdvance(decision) {
+  const item = currentReviewItem(); const runId = selectedReviewRunId;
+  if (!await saveReviewDecision(decision)) return;
+  if (el("review-auto-next").checked && selectedReviewRunId === runId && currentReviewItem()?.id === item?.id && await moveToNextUnresolved()) {
+    el("review-message").className = "message success";
+    el("review-message").textContent = "Previous decision saved. Next unresolved evidence loaded.";
+  }
+}
 
 async function confirmReviewComplete() {
   if (!await savePendingReviewNote()) return;
@@ -1343,7 +1430,7 @@ async function uploadMarksCsv() {
   finally { el("upload-marks").disabled = !el("marks-csv").files.length; }
 }
 
-function stopListeners() { [unsubscribeCourses, unsubscribeUsers, unsubscribeEnrollments, unsubscribePrivateMarks, unsubscribeProfile, unsubscribeMyEnrollments, unsubscribeRegistrationRanges, unsubscribeGradingRuns, unsubscribeReviewItems, unsubscribeReviewResults, unsubscribeReviewCriteria, unsubscribeReviewNoteHistory].forEach((unsubscribe) => { if (unsubscribe) unsubscribe(); }); unsubscribeCourses = unsubscribeUsers = unsubscribeEnrollments = unsubscribePrivateMarks = unsubscribeProfile = unsubscribeMyEnrollments = unsubscribeRegistrationRanges = unsubscribeGradingRuns = unsubscribeReviewItems = unsubscribeReviewResults = unsubscribeReviewCriteria = unsubscribeReviewNoteHistory = null; privateMarksByEnrollment = new Map(); privateMarksReady = false; privateMarksFromCache = true; enrollmentMarksFromCache = true; registrationRanges = []; registrationRangesReady = false; gradingRuns = []; selectedReviewRunId = ""; reviewItems = []; reviewResults = new Map(); reviewCriteria = new Map(); reviewReferenceIndex = 0; reviewNoteDrafts.clear(); reviewNoteHistory = []; closeReviewNoteSuggestions(); resetRegistrationRangeForm(); updateRegistrationRangeHelp(); }
+function stopListeners() { [unsubscribeCourses, unsubscribeUsers, unsubscribeEnrollments, unsubscribePrivateMarks, unsubscribeProfile, unsubscribeMyEnrollments, unsubscribeRegistrationRanges, unsubscribeGradingRuns, unsubscribeReviewItems, unsubscribeReviewResults, unsubscribeReviewCriteria, unsubscribeReviewNoteHistory].forEach((unsubscribe) => { if (unsubscribe) unsubscribe(); }); unsubscribeCourses = unsubscribeUsers = unsubscribeEnrollments = unsubscribePrivateMarks = unsubscribeProfile = unsubscribeMyEnrollments = unsubscribeRegistrationRanges = unsubscribeGradingRuns = unsubscribeReviewItems = unsubscribeReviewResults = unsubscribeReviewCriteria = unsubscribeReviewNoteHistory = null; privateMarksByEnrollment = new Map(); privateMarksReady = false; privateMarksFromCache = true; enrollmentMarksFromCache = true; registrationRanges = []; registrationRangesReady = false; gradingRuns = []; selectedReviewRunId = ""; reviewItems = []; reviewResults = new Map(); reviewCriteria = new Map(); reviewReferenceIndex = 0; reviewNoteDrafts.clear(); reviewNoteHistory = []; lastDeletedReviewNote = null; el("review-note-undo").hidden = true; el("review-auto-next").checked = false; el("review-suggestion-message").textContent = ""; closeReviewNoteSuggestions(); resetRegistrationRangeForm(); updateRegistrationRangeHelp(); }
 
 async function captureGithubProfile(result) {
   if (!result) return;
@@ -1373,26 +1460,40 @@ el("add-category").addEventListener("click", () => addCategory()); document.quer
 el("refresh-users").addEventListener("click", () => { renderEnrollmentList(); void reconcileRegistrationClaims(); void repairMissingGithubProfiles(users, true); }); el("generate-report").addEventListener("click", () => { void refreshReportFromServer(); }); el("download-report").addEventListener("click", downloadReport); el("download-template").addEventListener("click", downloadTemplate); el("marks-csv").addEventListener("change", () => { el("upload-marks").disabled = !el("marks-csv").files.length; }); el("upload-marks").addEventListener("click", uploadMarksCsv); document.querySelectorAll(".signout-button").forEach((button) => button.addEventListener("click", () => signOut(auth)));
 el("review-run-select").addEventListener("change", () => { void changeReviewRun(); });
 el("review-note").addEventListener("input", editReviewNote);
-el("review-note").addEventListener("focus", openReviewNoteSuggestions);
-el("review-note-editor").addEventListener("focusout", (event) => {
-  if (event.relatedTarget && !el("review-note-editor").contains(event.relatedTarget)) closeReviewNoteSuggestions();
+el("review-note").addEventListener("focus", () => openReviewNoteSuggestions());
+el("review-note-browse").addEventListener("click", () => {
+  if (browsingReviewNotes && !el("review-note-suggestions").hidden) { closeReviewNoteSuggestions(); return; }
+  openReviewNoteSuggestions(true);
+  el("review-note-search").focus();
 });
-document.addEventListener("pointerdown", (event) => {
+el("review-note-search").addEventListener("input", renderReviewNoteSuggestions);
+el("review-note-close").addEventListener("click", () => { closeReviewNoteSuggestions(); el("review-note-browse").focus(); });
+el("review-note-clear").addEventListener("click", clearReviewNote);
+el("review-note-undo").addEventListener("click", () => { void undoReviewNoteDeletion(); });
+// Close after the click, not on pointerdown/focusout: the inline dropdown
+// changes the layout and could move the decision button before mouseup.
+document.addEventListener("click", (event) => {
   if (!el("review-note-editor").contains(event.target)) closeReviewNoteSuggestions();
 });
 el("review-note-editor").addEventListener("keydown", (event) => {
-  if (event.key === "Escape") { closeReviewNoteSuggestions(); event.stopPropagation(); }
-  if (event.key === "ArrowDown" && event.target === el("review-note") && !el("review-note-suggestions").hidden) {
-    const choice = el("review-note-suggestions").querySelector(".review-note-choice");
-    if (choice && !event.shiftKey && el("review-note").selectionStart === el("review-note").value.length) { event.preventDefault(); choice.focus(); }
+  if (event.key === "Escape" && !el("review-note-suggestions").hidden) { closeReviewNoteSuggestions(); el("review-note-browse").focus(); event.preventDefault(); event.stopPropagation(); }
+  if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !el("review-note-suggestions").hidden && !event.shiftKey) {
+    const choices = [...el("review-note-options").querySelectorAll(".review-note-choice")];
+    const index = choices.indexOf(event.target);
+    const fromInput = event.key === "ArrowDown" && (event.target === el("review-note-search") || (event.target === el("review-note") && el("review-note").selectionStart === el("review-note").value.length));
+    if (choices.length && (fromInput || index >= 0)) {
+      event.preventDefault();
+      choices[fromInput ? 0 : Math.min(choices.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)))].focus();
+    }
   }
 });
+el("review-next-unresolved").addEventListener("click", () => { void moveToNextUnresolved(); });
 el("review-prev-question").addEventListener("click", () => moveReviewQuestion(-1)); el("review-next-question").addEventListener("click", () => moveReviewQuestion(1));
 el("review-prev-student").addEventListener("click", () => moveReviewStudent(-1)); el("review-next-student").addEventListener("click", () => moveReviewStudent(1));
 el("review-reference-prev").addEventListener("click", () => moveReviewReference(-1)); el("review-reference-next").addEventListener("click", () => moveReviewReference(1));
 el("review-reference-invalid").addEventListener("click", () => { void invalidateCurrentReference(); });
 el("review-save-references").addEventListener("click", () => { void saveReferenceSelection(); });
-el("review-valid").addEventListener("click", () => { void saveReviewDecision("valid"); }); el("review-invalid").addEventListener("click", () => { void saveReviewDecision("invalid"); }); el("review-later").addEventListener("click", () => { void saveReviewDecision("review-later"); });
+el("review-valid").addEventListener("click", () => { void decideAndAdvance("valid"); }); el("review-invalid").addEventListener("click", () => { void decideAndAdvance("invalid"); }); el("review-later").addEventListener("click", () => { void decideAndAdvance("review-later"); });
 el("review-confirm").addEventListener("click", () => { void confirmReviewComplete(); });
 el("review-delete-run").addEventListener("click", () => { void deleteSelectedGradingRun(); });
 el("review-reference-link").addEventListener("click", (event) => {
