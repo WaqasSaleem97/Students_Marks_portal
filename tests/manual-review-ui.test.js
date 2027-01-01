@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { groupReviewItems, projectedScore, reviewProgress, selectedReferenceCandidates } from "../public/manual-review.js";
+import vm from "node:vm";
+import { decisionPoints, groupReviewItems, projectedScore, reviewProgress, selectedReferenceCandidates } from "../public/manual-review.js";
 
 const items = [
   { id: "b", enrollment_id: "test-002__cc", registration_number: "TEST-STUDENT-002", criterion_id: "question-2", criterion_order: 1, criterion_label: "Question 2", decision: "pending", automatic_points: 0, max_points: 1 },
@@ -64,4 +65,92 @@ test("the administrator portal exposes question-first comparison and finalizatio
   assert.match(html, /aria-haspopup="dialog"/);
   assert.match(app, /dialog\.showModal\(\)/);
   assert.match(app, /addEventListener\("wheel"/);
+  assert.match(html, /id="review-save-note"/);
+});
+
+// Exercise the actual review UI and transaction code without contacting Firebase.
+function noteFixture() {
+  const app = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const elements = new Map();
+  const el = (id) => {
+    if (!elements.has(id)) elements.set(id, { value: "", textContent: "", classList: { add() {}, toggle() {} }, removeAttribute() {}, replaceChildren() {}, querySelector: () => ({ textContent: "" }) });
+    return elements.get(id);
+  };
+  const records = new Map(items.map((item) => [item.id, { ...item, reviewer_note: item.id === "a" ? "Previously saved" : "" }]));
+  const storedRun = { id: "run", status: "reviewing", item_count: 3, pending_count: 1, reviewed_count: 2 };
+  let fail = false;
+  let writes = 0;
+  const ctx = vm.createContext({
+    el, groupReviewItems, reviewProgress, projectedScore, decisionPoints, selectedReferenceCandidates,
+    reviewStatusLabel: String, markNumber: String, friendlyError: (error) => error.message,
+    reviewItems: [...records.values()].map((item) => ({ ...item })), reviewResults: new Map(), reviewCriteria: new Map(),
+    gradingRuns: [{ ...storedRun }], selectedReviewRunId: "run", reviewQuestionIndex: 0, reviewStudentIndex: 0, reviewReferenceIndex: 0,
+    reviewNoteDrafts: new Map(), savingReviewDecision: false, confirmingReview: false, savingReferenceSelection: false, deletingReviewRunId: "",
+    currentUser: { uid: "reviewer" }, db: {}, doc: (_db, ...path) => path, serverTimestamp: () => "now",
+    runTransaction: async (_db, callback) => {
+      const updates = [];
+      const record = (ref) => ref.length === 2 ? storedRun : records.get(ref[3]);
+      const result = await callback({ get: async (ref) => ({ exists: () => Boolean(record(ref)), data: () => ({ ...record(ref) }) }), update: (ref, value) => updates.push([ref, value]) });
+      if (fail) throw new Error("Save failed");
+      updates.forEach(([ref, value]) => Object.assign(record(ref), value));
+      writes++;
+      // Emulate a fresh Firestore snapshot during the asynchronous write.
+      ctx.reviewItems = [...records.values()].map((item) => ({ ...item }));
+      ctx.gradingRuns = [{ ...storedRun }];
+      ctx.renderReviewPanel();
+      return result;
+    }
+  });
+  vm.runInContext(app.slice(app.indexOf("function renderReviewPanel()"), app.indexOf("async function deleteDocumentReferences(")), ctx);
+  ctx.renderReviewPanel();
+  return { ctx, el, records, storedRun, writes: () => writes, fail: () => { fail = true; }, type(note) { el("review-note").value = note; ctx.editReviewNote(); } };
+}
+
+test("a rejection saves the typed note even when rendering or snapshots occur", async () => {
+  const f = noteFixture();
+  assert.equal(f.el("review-note").value, "Previously saved");
+  f.type("Build number is odd; please show an even result.");
+  f.ctx.renderReviewPanel();
+  assert.equal(f.el("review-note").value, "Build number is odd; please show an even result.");
+  assert.equal(await f.ctx.saveReviewDecision("invalid"), true);
+  assert.equal(f.records.get("a").decision, "invalid");
+  assert.equal(f.records.get("a").reviewer_note, "Build number is odd; please show an even result.");
+  assert.equal(f.el("review-save-note").disabled, true);
+  assert.equal(f.storedRun.pending_count, 1);
+});
+
+test("notes entered after a decision save when moving between students and criteria", async () => {
+  const f = noteFixture();
+  await f.ctx.saveReviewDecision("invalid");
+  f.type("Wrong screenshot for this criterion.");
+  await f.ctx.moveReviewStudent(1);
+  assert.equal(f.records.get("a").reviewer_note, "Wrong screenshot for this criterion.");
+  assert.equal(f.records.get("a").decision, "invalid");
+  assert.equal(f.el("review-note").value, "");
+  f.type("A separate note on the pending student.");
+  await f.ctx.moveReviewQuestion(1);
+  assert.equal(f.records.get("b").decision, "pending");
+  assert.equal(f.records.get("b").reviewer_note, "A separate note on the pending student.");
+  assert.equal(f.storedRun.pending_count, 1);
+  assert.equal(f.el("review-note").value, "");
+  await f.ctx.moveReviewQuestion(-1);
+  assert.equal(f.el("review-note").value, "Wrong screenshot for this criterion.");
+  await f.ctx.moveReviewStudent(1);
+  assert.equal(f.el("review-note").value, "A separate note on the pending student.");
+  f.type("");
+  await f.ctx.saveReviewDecision();
+  assert.equal(f.records.get("b").reviewer_note, "");
+  assert.equal(f.records.get("b").decision, "pending");
+});
+
+test("a failed note save retains the draft and blocks navigation", async () => {
+  const f = noteFixture();
+  f.type("Keep this draft if the network fails.");
+  f.fail();
+  await f.ctx.moveReviewStudent(1);
+  assert.equal(f.ctx.reviewStudentIndex, 0);
+  assert.equal(f.el("review-note").value, "Keep this draft if the network fails.");
+  assert.equal(f.el("review-note-status").textContent, "Unsaved note");
+  assert.equal(f.el("review-message").textContent, "Save failed");
+  assert.equal(f.writes(), 0);
 });

@@ -168,6 +168,8 @@
                 <div id="review-image-unavailable" class="review-image-unavailable" hidden>The immutable image URL is unavailable. Open the student's repository before deciding.</div>
                 <div class="review-decisions" role="group" aria-label="Manual evidence decision"><button id="review-valid" class="review-valid" type="button">Evidence valid</button><button id="review-invalid" class="review-invalid" type="button">Evidence invalid</button><button id="review-later" class="review-later" type="button">Review later</button></div>
                 <label class="review-note">Reviewer note (optional)<textarea id="review-note" rows="2" maxlength="1000" placeholder="Record a short reason for your decision"></textarea></label>
+                <p class="muted">Rejection notes appear in the student's results email. Notes are saved with your decision or when switching students, questions, or grading runs.</p>
+                <div><button id="review-save-note" class="small secondary" type="button" disabled>Save note</button> <span id="review-note-status" class="muted" role="status"></span></div>
                 <div class="review-student-nav"><button id="review-prev-student" class="small secondary" type="button">Previous student</button><button id="review-next-student" class="small secondary" type="button">Next student</button></div>
                 <p id="review-message" class="message" role="status"></p>
               </section>

@@ -63,6 +63,8 @@ let reviewQuestionIndex = 0;
 let reviewStudentIndex = 0;
 let reviewReferenceIndex = 0;
 let savingReviewDecision = false;
+let confirmingReview = false;
+const reviewNoteDrafts = new Map();
 let savingReferenceSelection = false;
 let deletingReviewRunId = "";
 const imageViewerState = { zoom: 1, baseWidth: 0, baseHeight: 0, dragging: false, startX: 0, startY: 0, scrollLeft: 0, scrollTop: 0, trigger: null };
@@ -585,6 +587,8 @@ function closeImageViewer() {
 
 function renderReviewPanel() {
   const run = gradingRuns.find((candidate) => candidate.id === selectedReviewRunId);
+  const busy = savingReviewDecision || confirmingReview;
+  el("review-run-select").disabled = busy;
   const status = el("review-run-status"); status.className = "badge"; status.textContent = run ? reviewStatusLabel(run.status) : "No run selected";
   if (run && ["ready", "finalizing", "finalized"].includes(run.status)) status.classList.add("published");
   el("review-run-settings").textContent = run ? `Publish marks: ${run.requested_update_firestore ? "yes" : "no"} · Email: ${run.requested_send_email ? "yes" : "no"}` : "";
@@ -592,7 +596,7 @@ function renderReviewPanel() {
   if (run?.source_workflow_url) sourceLink.href = run.source_workflow_url; else sourceLink.removeAttribute("href");
   const deleteRun = el("review-delete-run"); deleteRun.hidden = !run;
   const activeRun = run && ["staging", "finalizing"].includes(run.status);
-  deleteRun.disabled = Boolean(run && (deletingReviewRunId || activeRun));
+  deleteRun.disabled = Boolean(run && (deletingReviewRunId || activeRun || busy));
   deleteRun.title = activeRun ? "Wait for the active grading workflow to finish before deleting this run." : "Permanently remove this grading run from the review portal.";
 
   if (!run) {
@@ -614,10 +618,10 @@ function renderReviewPanel() {
   if (item) {
     el("review-question-progress").textContent = `Criterion ${reviewQuestionIndex + 1} of ${groups.length}: ${group.label}`;
     el("review-student-progress").textContent = `Student ${reviewStudentIndex + 1} of ${group.items.length}`;
-    el("review-prev-question").disabled = reviewQuestionIndex === 0;
-    el("review-next-question").disabled = reviewQuestionIndex >= groups.length - 1;
-    el("review-prev-student").disabled = reviewStudentIndex === 0;
-    el("review-next-student").disabled = reviewStudentIndex >= group.items.length - 1;
+    el("review-prev-question").disabled = busy || reviewQuestionIndex === 0;
+    el("review-next-question").disabled = busy || reviewQuestionIndex >= groups.length - 1;
+    el("review-prev-student").disabled = busy || reviewStudentIndex === 0;
+    el("review-next-student").disabled = busy || reviewStudentIndex >= group.items.length - 1;
     el("review-category").textContent = item.audit_category || "Suspicious evidence";
     el("review-criterion").textContent = group.label;
     el("review-student").textContent = `${item.registration_number || "No registration"} · ${item.github_username || "No username"}`;
@@ -679,17 +683,17 @@ function renderReviewPanel() {
     const studentItems = reviewItems.filter((candidate) => candidate.enrollment_id === item.enrollment_id);
     el("review-projected-score").textContent = `${markNumber(projectedScore(result, studentItems))}/${markNumber(result.total)}`;
     el("review-ocr-text").textContent = item.ocr_text || "No saved OCR text is available for this image.";
-    el("review-note").value = item.reviewer_note || "";
+    const note = reviewNoteDrafts.get(reviewNoteKey(item)) ?? (item.reviewer_note || "");
+    if (el("review-note").value !== note) el("review-note").value = note;
     [["review-valid", "valid"], ["review-invalid", "invalid"], ["review-later", "review-later"]].forEach(([id, decision]) => el(id).classList.toggle("selected", item.decision === decision));
-    const locked = savingReviewDecision || ["staging", "finalizing", "finalized"].includes(run.status);
+    const locked = busy || ["staging", "finalizing", "finalized"].includes(run.status);
+    el("review-note").disabled = locked;
     ["review-valid", "review-invalid", "review-later"].forEach((id) => { el(id).disabled = locked; });
   }
 
   const complete = progress.pending === 0 && run.status !== "staging";
   el("review-finalize").hidden = !complete;
-  const confirmed = Boolean(run.review_completed_at) || ["finalizing", "finalized"].includes(run.status);
-  el("review-confirm").hidden = confirmed;
-  el("review-finalize-link").hidden = !confirmed || run.status === "finalized";
+  updateReviewNoteControls(run, item);
   el("review-run-id").textContent = run.run_id || run.id;
   el("review-open-finalize").href = run.finalization_workflow_url || "https://github.com/WaqasSaleem97/CC-Autograder/actions/workflows/finalize-review.yml";
   if (run.status === "finalized") el("review-finalize").querySelector("p").textContent = "The reviewed marks were finalized. Requested portal publishing and email delivery have completed.";
@@ -697,6 +701,31 @@ function renderReviewPanel() {
 
 function currentReviewItem() {
   const groups = groupReviewItems(reviewItems); return groups[reviewQuestionIndex]?.items[reviewStudentIndex] || null;
+}
+
+function reviewNoteKey(item, runId = selectedReviewRunId) { return JSON.stringify([runId, item.id]); }
+
+function updateReviewNoteControls(run, item) {
+  if (!run) return;
+  const dirty = Boolean(item && reviewNoteDrafts.has(reviewNoteKey(item)));
+  const locked = ["staging", "finalizing", "finalized"].includes(run.status);
+  const busy = savingReviewDecision || confirmingReview;
+  el("review-save-note").disabled = !dirty || locked || busy;
+  el("review-note-status").textContent = dirty ? "Unsaved note" : "";
+  const confirmed = Boolean(run.review_completed_at) || locked;
+  el("review-confirm").hidden = locked || (confirmed && !dirty);
+  el("review-confirm").disabled = busy;
+  el("review-finalize-link").hidden = !confirmed || dirty || busy || run.status === "staging" || run.status === "finalized";
+}
+
+function editReviewNote() {
+  const item = currentReviewItem();
+  const run = gradingRuns.find((candidate) => candidate.id === selectedReviewRunId);
+  if (!item || !run || el("review-note").disabled) return;
+  const key = reviewNoteKey(item); const note = el("review-note").value;
+  if (note === (item.reviewer_note || "")) reviewNoteDrafts.delete(key);
+  else reviewNoteDrafts.set(key, note);
+  updateReviewNoteControls(run, item);
 }
 
 function currentReviewCriterion() {
@@ -787,38 +816,66 @@ async function saveReferenceSelection() {
 
 async function saveReviewDecision(decision) {
   const item = currentReviewItem(); const runId = selectedReviewRunId;
-  if (!item || !runId || savingReviewDecision) return;
-  savingReviewDecision = true; el("review-message").textContent = "Saving decision…"; renderReviewPanel();
+  if (!item || !runId || savingReviewDecision || confirmingReview) return false;
+  const key = reviewNoteKey(item, runId);
+  const draft = reviewNoteDrafts.get(key);
+  // Capture the draft before rendering or waiting for a Firestore snapshot.
+  const note = draft?.trim();
+  if (decision === undefined && draft === undefined) return true;
+  savingReviewDecision = true; el("review-message").textContent = decision === undefined ? "Saving reviewer note…" : "Saving decision…"; renderReviewPanel();
   try {
     const itemRef = doc(db, "grading_runs", runId, "items", item.id); const runRef = doc(db, "grading_runs", runId);
-    const note = el("review-note").value.trim();
-    await runTransaction(db, async (transaction) => {
+    const saved = await runTransaction(db, async (transaction) => {
       const [itemSnapshot, runSnapshot] = await Promise.all([transaction.get(itemRef), transaction.get(runRef)]);
       if (!itemSnapshot.exists() || !runSnapshot.exists()) throw new Error("This review item or grading run no longer exists.");
       const savedItem = itemSnapshot.data(); const savedRun = runSnapshot.data();
       if (["staging", "finalizing", "finalized"].includes(savedRun.status)) throw new Error("This grading run cannot be edited in its current state.");
-      const wasResolved = ["valid", "invalid"].includes(savedItem.decision); const isResolved = ["valid", "invalid"].includes(decision);
+      const nextDecision = decision ?? savedItem.decision;
+      const nextNote = note ?? (savedItem.reviewer_note || "");
+      const wasResolved = ["valid", "invalid"].includes(savedItem.decision); const isResolved = ["valid", "invalid"].includes(nextDecision);
       const pending = Math.max(0, Number(savedRun.pending_count || 0) + (wasResolved ? 1 : 0) - (isResolved ? 1 : 0));
-      transaction.update(itemRef, { decision, reviewer_note: note, reviewer_uid: currentUser.uid, reviewed_at: serverTimestamp() });
+      transaction.update(itemRef, { decision: nextDecision, reviewer_note: nextNote, reviewer_uid: currentUser.uid, reviewed_at: serverTimestamp() });
       transaction.update(runRef, { status: pending === 0 ? "ready" : "reviewing", pending_count: pending, reviewed_count: Math.max(0, Number(savedRun.item_count || 0) - pending), reviewer_uid: currentUser.uid, review_completed_at: null, updated_at: serverTimestamp() });
+      return { decision: nextDecision, reviewer_note: nextNote };
     });
-    item.decision = decision; item.reviewer_note = note; el("review-message").className = "message success"; el("review-message").textContent = "Decision saved.";
-  } catch (error) { el("review-message").className = "message"; el("review-message").textContent = friendlyError(error); }
+    if (reviewNoteDrafts.get(key) === draft) reviewNoteDrafts.delete(key);
+    if (selectedReviewRunId === runId) {
+      const latestItem = reviewItems.find((candidate) => candidate.id === item.id);
+      if (latestItem) Object.assign(latestItem, saved);
+    }
+    const run = gradingRuns.find((candidate) => candidate.id === runId);
+    if (run) run.review_completed_at = null;
+    el("review-message").className = "message success"; el("review-message").textContent = decision === undefined ? "Reviewer note saved." : "Decision and reviewer note saved.";
+    return true;
+  } catch (error) { el("review-message").className = "message"; el("review-message").textContent = friendlyError(error); return false; }
   finally { savingReviewDecision = false; renderReviewPanel(); }
 }
 
-function moveReviewQuestion(direction) { const groups = groupReviewItems(reviewItems); reviewQuestionIndex = Math.min(Math.max(reviewQuestionIndex + direction, 0), Math.max(0, groups.length - 1)); reviewStudentIndex = 0; reviewReferenceIndex = 0; el("review-reference-message").textContent = ""; el("review-reference-decision-message").textContent = ""; renderReviewPanel(); }
-function moveReviewStudent(direction) { const group = groupReviewItems(reviewItems)[reviewQuestionIndex]; reviewStudentIndex = Math.min(Math.max(reviewStudentIndex + direction, 0), Math.max(0, (group?.items.length || 1) - 1)); renderReviewPanel(); }
+async function savePendingReviewNote() {
+  if (savingReviewDecision || confirmingReview) return false;
+  const item = currentReviewItem();
+  return !item || !reviewNoteDrafts.has(reviewNoteKey(item)) || await saveReviewDecision();
+}
+
+async function changeReviewRun() {
+  const select = el("review-run-select"); const runId = select.value;
+  if (!await savePendingReviewNote()) { select.value = selectedReviewRunId; return; }
+  select.value = runId; selectReviewRun(runId);
+}
+
+async function moveReviewQuestion(direction) { if (!await savePendingReviewNote()) return; const groups = groupReviewItems(reviewItems); reviewQuestionIndex = Math.min(Math.max(reviewQuestionIndex + direction, 0), Math.max(0, groups.length - 1)); reviewStudentIndex = 0; reviewReferenceIndex = 0; el("review-reference-message").textContent = ""; el("review-reference-decision-message").textContent = ""; renderReviewPanel(); }
+async function moveReviewStudent(direction) { if (!await savePendingReviewNote()) return; const group = groupReviewItems(reviewItems)[reviewQuestionIndex]; reviewStudentIndex = Math.min(Math.max(reviewStudentIndex + direction, 0), Math.max(0, (group?.items.length || 1) - 1)); renderReviewPanel(); }
 
 async function confirmReviewComplete() {
+  if (!await savePendingReviewNote()) return;
   const run = gradingRuns.find((candidate) => candidate.id === selectedReviewRunId); const progress = reviewProgress(reviewItems);
-  if (!run || progress.pending) return;
-  el("review-confirm").disabled = true;
+  if (!run || progress.pending || confirmingReview || ["staging", "finalizing", "finalized"].includes(run.status)) return;
+  confirmingReview = true; renderReviewPanel();
   try {
     await updateDoc(doc(db, "grading_runs", run.id), { status: "ready", pending_count: 0, reviewed_count: progress.total, reviewer_uid: currentUser.uid, review_completed_at: serverTimestamp(), updated_at: serverTimestamp() });
     el("review-message").className = "message success"; el("review-message").textContent = "Review confirmed. Open the finalization workflow below; no grading runner is waiting.";
   } catch (error) { el("review-message").className = "message"; el("review-message").textContent = friendlyError(error); }
-  finally { el("review-confirm").disabled = false; }
+  finally { confirmingReview = false; renderReviewPanel(); }
 }
 
 async function deleteDocumentReferences(references) {
@@ -1196,7 +1253,7 @@ async function uploadMarksCsv() {
   finally { el("upload-marks").disabled = !el("marks-csv").files.length; }
 }
 
-function stopListeners() { [unsubscribeCourses, unsubscribeUsers, unsubscribeEnrollments, unsubscribePrivateMarks, unsubscribeProfile, unsubscribeMyEnrollments, unsubscribeRegistrationRanges, unsubscribeGradingRuns, unsubscribeReviewItems, unsubscribeReviewResults, unsubscribeReviewCriteria].forEach((unsubscribe) => { if (unsubscribe) unsubscribe(); }); unsubscribeCourses = unsubscribeUsers = unsubscribeEnrollments = unsubscribePrivateMarks = unsubscribeProfile = unsubscribeMyEnrollments = unsubscribeRegistrationRanges = unsubscribeGradingRuns = unsubscribeReviewItems = unsubscribeReviewResults = unsubscribeReviewCriteria = null; privateMarksByEnrollment = new Map(); privateMarksReady = false; privateMarksFromCache = true; enrollmentMarksFromCache = true; registrationRanges = []; registrationRangesReady = false; gradingRuns = []; selectedReviewRunId = ""; reviewItems = []; reviewResults = new Map(); reviewCriteria = new Map(); reviewReferenceIndex = 0; resetRegistrationRangeForm(); updateRegistrationRangeHelp(); }
+function stopListeners() { [unsubscribeCourses, unsubscribeUsers, unsubscribeEnrollments, unsubscribePrivateMarks, unsubscribeProfile, unsubscribeMyEnrollments, unsubscribeRegistrationRanges, unsubscribeGradingRuns, unsubscribeReviewItems, unsubscribeReviewResults, unsubscribeReviewCriteria].forEach((unsubscribe) => { if (unsubscribe) unsubscribe(); }); unsubscribeCourses = unsubscribeUsers = unsubscribeEnrollments = unsubscribePrivateMarks = unsubscribeProfile = unsubscribeMyEnrollments = unsubscribeRegistrationRanges = unsubscribeGradingRuns = unsubscribeReviewItems = unsubscribeReviewResults = unsubscribeReviewCriteria = null; privateMarksByEnrollment = new Map(); privateMarksReady = false; privateMarksFromCache = true; enrollmentMarksFromCache = true; registrationRanges = []; registrationRangesReady = false; gradingRuns = []; selectedReviewRunId = ""; reviewItems = []; reviewResults = new Map(); reviewCriteria = new Map(); reviewReferenceIndex = 0; reviewNoteDrafts.clear(); resetRegistrationRangeForm(); updateRegistrationRangeHelp(); }
 
 async function captureGithubProfile(result) {
   if (!result) return;
@@ -1224,7 +1281,9 @@ el("registration-course").addEventListener("change", updateRegistrationSections)
 el("cancel-enrollment").addEventListener("click", () => { addingAnotherCourse = false; renderStudentState(); }); el("add-course").addEventListener("click", () => openEnrollmentForm(true)); el("pending-add-course").addEventListener("click", () => openEnrollmentForm(true));
 el("add-category").addEventListener("click", () => addCategory()); document.querySelectorAll(".user-tab").forEach((button) => button.addEventListener("click", () => { userListMode = button.dataset.userView; document.querySelectorAll(".user-tab").forEach((tab) => tab.classList.toggle("active", tab === button)); renderEnrollmentList(); }));
 el("refresh-users").addEventListener("click", () => { renderEnrollmentList(); void reconcileRegistrationClaims(); void repairMissingGithubProfiles(users, true); }); el("generate-report").addEventListener("click", () => { void refreshReportFromServer(); }); el("download-report").addEventListener("click", downloadReport); el("download-template").addEventListener("click", downloadTemplate); el("marks-csv").addEventListener("change", () => { el("upload-marks").disabled = !el("marks-csv").files.length; }); el("upload-marks").addEventListener("click", uploadMarksCsv); document.querySelectorAll(".signout-button").forEach((button) => button.addEventListener("click", () => signOut(auth)));
-el("review-run-select").addEventListener("change", () => selectReviewRun(el("review-run-select").value));
+el("review-run-select").addEventListener("change", () => { void changeReviewRun(); });
+el("review-note").addEventListener("input", editReviewNote);
+el("review-save-note").addEventListener("click", () => { void saveReviewDecision(); });
 el("review-prev-question").addEventListener("click", () => moveReviewQuestion(-1)); el("review-next-question").addEventListener("click", () => moveReviewQuestion(1));
 el("review-prev-student").addEventListener("click", () => moveReviewStudent(-1)); el("review-next-student").addEventListener("click", () => moveReviewStudent(1));
 el("review-reference-prev").addEventListener("click", () => moveReviewReference(-1)); el("review-reference-next").addEventListener("click", () => moveReviewReference(1));
