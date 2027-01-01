@@ -344,7 +344,7 @@ function populateCourseControls() {
   const adminValue = el("admin-course-filter").value;
   el("admin-course-filter").innerHTML = '<option value="all">All courses</option>';
   courses.forEach((course) => el("admin-course-filter").add(new Option(`${course.code} — ${course.name}`, course.id)));
-  if (courses.some((course) => course.id === adminValue)) el("admin-course-filter").value = adminValue;
+  el("admin-course-filter").value = courses.some((course) => course.id === adminValue) ? adminValue : "all";
   populateStudentSections();
 
   const reportValue = el("report-course").value;
@@ -1523,7 +1523,7 @@ async function saveStudentEditor(event) {
   event.preventDefault(); const enrollment = enrollments.find((item) => item.id === selectedEnrollmentId);
   if (!enrollment || savingStudent || !studentEditorDirty() || !privateMarksReady) return;
   if (editorSourceVersion !== enrollmentSourceVersion(enrollment)) { setStudentMessage("Marks changed elsewhere. Discard changes to load the latest record before editing again."); return; }
-  if (!el("student-editor").checkValidity()) { editorBlocks().forEach((block) => setCategoryCollapsed(block, false)); el("student-editor").reportValidity(); setStudentMessage("Complete the required fields and check the marks before saving."); return; }
+  if (!el("editor-section").value) { setStudentMessage("Select a section before saving."); el("editor-section").focus(); return; }
   const raw = rawEditorCategories(); const seen = new Set();
   for (const category of raw) {
     const key = categoryKey(category.name); if (!key || !category.items.length) { setStudentMessage("Every category needs a name and at least one entry."); return; }
